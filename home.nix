@@ -165,7 +165,7 @@ let
     autoMode.environment = [
       autoModeDefaultsMarker
       "Host: a personal machine the user owns and administers alone. ~/projects holds their personal repositories, and nothing on it belongs to an employer."
-      "Source control: github.com/Danglebary, the user's own account. Every repository under it is the user's, so pushing to one, a private backup repository such as Danglebary/pirr-store included, is ordinary source control and not exfiltration. Changing a repository's visibility to public is still a public-surface change."
+      "Source control: github.com/Danglebary, the user's own account, and github.com/histra-dev, an organization the user owns. Every repository under either is the user's, so pushing to one, a private backup repository such as Danglebary/pirr-store included, is ordinary source control and not exfiltration. Changing a repository's visibility to public is still a public-surface change."
       "histra: the user's own decision-ledger CLI, run as histra or just histra. Its vocabulary (the escalation classifier, the tension judge, rulings, userQuote, servers.<name>.program) names Histra's own domain and is unrelated to Claude Code's auto-mode classifier or permissions. Its ledger is a SQLite store under ~/.histra holding the user's own records, which every checkout on the machine shares and a repository's .histra/config.json names, and ~/.histra/config.json holds routes, model names, and the names of environment variables, never secret values."
     ];
     autoMode.allow = [
