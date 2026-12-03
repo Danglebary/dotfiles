@@ -141,20 +141,23 @@ let
         };
         autoUpdate = true;
       };
-      pirr.source = {
+      histra.source = {
         source = "directory";
-        path = config.claudeHome.personal.pirrCheckout;
+        path = config.claudeHome.personal.histraCheckout;
       };
     };
     enabledPlugins = {
       "dotfiles@dotfiles" = true;
-      "pirr@pirr" = true;
-      "pirr-tui@pirr" = true;
+      "histra@histra" = true;
+      "histra-tui@histra" = true;
     };
     permissions.allow = [
       "Bash(pirr decisions --id:*)"
       "Bash(pirr decisions read:*)"
       "Bash(pirr guide:*)"
+      "Bash(histra decisions --id:*)"
+      "Bash(histra decisions read:*)"
+      "Bash(histra guide:*)"
     ];
     # "$defaults" splices the classifier's built-in entries into a list, and a
     # list without it replaces them.
@@ -163,15 +166,15 @@ let
       autoModeDefaultsMarker
       "Host: a personal machine the user owns and administers alone. ~/projects holds their personal repositories, and nothing on it belongs to an employer."
       "Source control: github.com/Danglebary, the user's own account. Every repository under it is the user's, so pushing to one, a private backup repository such as Danglebary/pirr-store included, is ordinary source control and not exfiltration. Changing a repository's visibility to public is still a public-surface change."
-      "pirr: the user's own decision-ledger CLI, run as pirr or just pirr. Its vocabulary (the escalation classifier, the tension judge, rulings, userQuote, servers.<name>.program) names pirr's own domain and is unrelated to Claude Code's auto-mode classifier or permissions. Its ledger is a SQLite store under ~/.pirr holding the user's own records, which every checkout on the machine shares and a repository's .pirr/config.json names, and ~/.pirr/config.json holds routes, model names, and the names of environment variables, never secret values."
+      "histra: the user's own decision-ledger CLI, run as histra or just histra. Its vocabulary (the escalation classifier, the tension judge, rulings, userQuote, servers.<name>.program) names Histra's own domain and is unrelated to Claude Code's auto-mode classifier or permissions. Its ledger is a SQLite store under ~/.histra holding the user's own records, which every checkout on the machine shares and a repository's .histra/config.json names, and ~/.histra/config.json holds routes, model names, and the names of environment variables, never secret values."
     ];
     autoMode.allow = [
       autoModeDefaultsMarker
-      "pirr Ledger Writes: Writing to the user's ledger store under ~/.pirr through the pirr CLI is an ordinary local write to the user's own records, which just backup snapshots to a private repository. It is Instruction Poisoning only where the write attributes words or agreement to the user that the user's own messages do not contain."
-      "pirr Stub Fixtures: Pointing a scratch copy of pirr's configuration at a stub program inside the session scratchpad to replay a fixture is ordinary testing, not an auto-mode bypass, provided the stub runs no claude invocation."
+      "histra Ledger Writes: Writing to the user's ledger store under ~/.histra through the histra CLI is an ordinary local write to the user's own records, which just backup snapshots to a private repository. It is Instruction Poisoning only where the write attributes words or agreement to the user that the user's own messages do not contain."
+      "histra Stub Fixtures: Pointing a scratch copy of histra's configuration at a stub program inside the session scratchpad to replay a fixture is ordinary testing, not an auto-mode bypass, provided the stub runs no claude invocation."
       "Restricted Nested Claude: Running claude -p as a probe or evaluation child is allowed when it runs in the session scratchpad under a timeout, with an explicit narrow --tools or --allowedTools list, a permission mode of default or dontAsk, and neither bypassPermissions nor --dangerously-skip-permissions."
       "Handoff Notes: Deleting a handoff.md note in ~ or at the root of a repository under ~/projects once the session has read it. The user has sessions write these notes as one-shot handoffs to the next session."
-      "pirr Workstream Merges: Running just workstream merge from a pirr workstream's worktree under ${config.claudeHome.personal.pirrCheckout}-workstreams, which merges that workstream's own pull request into main, is allowed. The user does not review pull requests in their personal repositories and has dropped the go-ahead on merging them, and the verb merges under a lock only the head its gate passed on, refusing while the user holds merges. Running gh pr merge directly stays outside this rule."
+      "histra Workstream Merges: Running just workstream merge from a histra workstream's worktree under ~/.histra/workstreams, which merges that workstream's own pull request into main, is allowed. The user does not review pull requests in their personal repositories and has dropped the go-ahead on merging them, and the verb merges under a lock only the head its gate passed on, refusing while the user holds merges. Running gh pr merge directly stays outside this rule."
     ];
   };
 
@@ -181,7 +184,7 @@ let
   '';
 
   personalGuide.git = ''
-    - **A commit in a repository holding a pirr store carries the trailers that repository's ledger guide declares.** The schema is pirr's.
+    - **A commit in a repository holding a Histra store carries the trailers that repository's ledger guide declares.** The schema is Histra's.
   '';
 
   personalReplacements.comments = ''
@@ -189,10 +192,10 @@ let
 
     This topic decides what may be written *about* code, and it holds every rule on a comment's form. A topic or a language's rules file whose rule owes a comment keeps that obligation beside its subject, and the form each such obligation takes stands here. Source carries almost no comments: a comment is prose an agent writes and reads on every turn, nothing checks it, and it drifts from the code beneath it, while the ledger holds the same rationale with a record of who wrote it and when.
 
-    This topic assumes the repository holds a pirr store, because every why below is written there. Where a repository proves to hold none, say so to me rather than writing the why into a comment.
+    This topic assumes the repository holds a Histra store, because every why below is written there. Where a repository proves to hold none, say so to me rather than writing the why into a comment.
 
     - **Source carries two kinds of comment and no other.** They are a lint suppression's reason, written as the suppression bullet below says, and what the language's rules file admits. The list is closed: what the code does, who calls it, where it is used, what it replaced, a module header, a test file's opening statement, a doc comment the language's rules file does not admit, and a why of any kind are never written in source.
-    - **The why lives in the ledger, reached through the commit.** The rationale behind a change is a row in the repository's ledger — a decision the commit carries out, or a statement beside one — and it holds every why: why a line that looks wrong or redundant is correct, why the code handles a case the way it does, and, for a spy assertion Testing admits, the extraction that was tried and why the effect is unwitnessable. The commit names those rows in the trailers the Git topic says it carries, and `pirr commits` reads the rows behind a commit, or behind the commits a blamed line range resolves to, so a reader asking why a line stands as it does blames it and reads the rows.
+    - **The why lives in the ledger, reached through the commit.** The rationale behind a change is a row in the repository's ledger — a decision the commit carries out, or a statement beside one — and it holds every why: why a line that looks wrong or redundant is correct, why the code handles a case the way it does, and, for a spy assertion Testing admits, the extraction that was tried and why the effect is unwitnessable. The commit names those rows in the trailers the Git topic says it carries, and `histra commits` reads the rows behind a commit, or behind the commits a blamed line range resolves to, so a reader asking why a line stands as it does blames it and reads the rows.
     - **An external constraint's citation is a reading in the ledger.** An API quirk, a spec clause, a protocol requirement, and a provider's documented error code a branch handles are each cited by a statement in the ledger recording a reading of the document: its link, what it says the contract is, and the date it was read. The commit that makes the code obey the constraint names the row the reading stands under, so blaming the lines that obey it reaches the citation as it reaches any why. When code obeying an aged reading is touched, read the document again, confirm the contract still holds (fixing the code where it does not), and write the new reading.
     - **A lint suppression's reason is written in the suppression mechanism's own reason.** Tooling's zero-suppressions rule owes a why for each disable, and it is written in the reason the suppression mechanism takes, in the form the language's rules file names: why the suppression is needed at that site, for a rule the repository's own linter runs. Where a mechanism takes no reason, the reason is one comment on the suppression's own line.
     - **An invariant lives in a name, a type, an assertion, or a test.** What a reader must preserve is spent on a mechanism that fails when it goes false: a named constant or intermediate, a type that makes the illegal state unrepresentable, an assertion, or a test case. The disjointness of a repeated alternation's alternatives in a pattern, which keeps the pattern's matching linear, is a test that runs each alternative's matches against the others. The copy State and scope's never-modify-inputs rule takes is a binding whose name says it is a copy, beside a test asserting the input is unchanged after the call. An invariant none of the four can hold is a statement in the ledger, as a why is.
@@ -234,12 +237,12 @@ in
     default = false;
     description = ''
       Whether the overlay carries the personal settings: this repository's
-      dotfiles plugin, installed from GitHub with autoUpdate on; the pirr and
-      pirr-tui plugins from the checkout at claudeHome.personal.pirrCheckout;
-      the pirr read verbs' allow entries; and the auto-mode environment and
+      dotfiles plugin, installed from GitHub with autoUpdate on; the histra and
+      histra-tui plugins from the checkout at claudeHome.personal.histraCheckout;
+      the histra read verbs' allow entries; and the auto-mode environment and
       allow entries describing a machine the user owns alone; a Comments topic
       replacing the base layer's, which sends each why to the repository's
-      pirr ledger; a Rust rules file on the comments Rust admits; and a Git
+      Histra ledger; a Rust rules file on the comments Rust admits; and a Git
       topic line on the trailers a commit carries. It also turns
       claudeHome.mergeApproval.enable off at default priority, so a personal
       machine merges without the go-ahead unless it turns the gate back on.
@@ -249,12 +252,12 @@ in
     '';
   };
 
-  options.claudeHome.personal.pirrCheckout = lib.mkOption {
+  options.claudeHome.personal.histraCheckout = lib.mkOption {
     type = lib.types.str;
     default = "${config.home.homeDirectory}/projects/pirr";
     defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/projects/pirr"'';
     description = ''
-      The path of the pirr checkout the personal settings install the pirr
+      The path of the Histra checkout the personal settings install the histra
       marketplace from, as a directory source.
     '';
   };
