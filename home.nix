@@ -152,9 +152,6 @@ let
       "histra-tui@histra" = true;
     };
     permissions.allow = [
-      "Bash(pirr decisions --id:*)"
-      "Bash(pirr decisions read:*)"
-      "Bash(pirr guide:*)"
       "Bash(histra decisions --id:*)"
       "Bash(histra decisions read:*)"
       "Bash(histra guide:*)"

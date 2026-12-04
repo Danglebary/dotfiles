@@ -251,9 +251,7 @@
             jq --exit-status '.enabledPlugins["histra-tui@histra"] == true' "$personal"
             jq --exit-status --arg path "${checkHomeDirectory}/projects/pirr" \
               '.extraKnownMarketplaces.histra.source == {source: "directory", path: $path}' "$personal"
-            jq --exit-status '.permissions.allow | index("Bash(pirr decisions --id:*)") != null' "$personal"
-            jq --exit-status '.permissions.allow | index("Bash(pirr decisions read:*)") != null' "$personal"
-            jq --exit-status '.permissions.allow | index("Bash(pirr guide:*)") != null' "$personal"
+            jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(pirr "))] == []' "$personal"
             jq --exit-status '.permissions.allow | index("Bash(histra decisions --id:*)") != null' "$personal"
             jq --exit-status '.permissions.allow | index("Bash(histra decisions read:*)") != null' "$personal"
             jq --exit-status '.permissions.allow | index("Bash(histra guide:*)") != null' "$personal"
