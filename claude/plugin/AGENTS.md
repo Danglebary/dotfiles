@@ -1,6 +1,6 @@
 # The dotfiles plugin
 
-A Claude Code plugin whose mods bring what Claude Code tells the model in line with the guide composed from `claude/base`. A mod is a TypeScript hooks module Claude Code loads into its own process: `hooks/hooks.json` names `hooks/register.ts`, whose `register(on)` hooks engine events, reads and rewrites what passes through them, and calls the engine through `$`. The one mod today rewrites the bash-first steer in Claude Code's auto-mode reminder.
+A Claude Code plugin whose mods bring what Claude Code tells the model in line with the guide composed from `claude/base`. A mod is a TypeScript hooks module Claude Code loads into its own process: `hooks/hooks.json` names `hooks/register.ts`, whose `register(on)` hooks engine events, reads and rewrites what passes through them, and calls the engine through `$`. Two mods stand today: one rewrites the bash-first steer in Claude Code's auto-mode reminder, and one rewrites the commit-or-push sentence in the Bash tool's description.
 
 ## Sources
 
@@ -25,7 +25,7 @@ Pure logic stands in its own module and `register.ts` is the shell around it: `s
 
 `claude plugin test claude/plugin` runs the tests. A test file and everything it imports load the way a hooks module does: by relative path and from `claude-code` alone, so `node:fs` is refused, and every file ends in a code extension, so text a mod needs is a constant in a `.ts` file, as `replacement.ts` is. The test engine has no `$.fs`. A test stands in for Claude Code's core by registering its own hook beneath the mod with `on(...)`, and an event nothing answers throws, naming the event.
 
-`nix flake check` runs `claude plugin validate --strict` over the marketplace and the plugin, and the bats case in `claude/tests/plugin.bats` that holds every instrument `replacement.ts` names to the guide's Working from Bash topic. It runs neither the mod tests nor a typecheck.
+`nix flake check` runs `claude plugin validate --strict` over the marketplace and the plugin, and the bats cases in `claude/tests/plugin.bats` that hold every instrument `replacement.ts` names to the guide's Working from Bash topic and the Git topic `COMMIT_LINE_REPLACEMENT` names to `claude/base/guide/git.md`. It runs neither the mod tests nor a typecheck.
 
 ## Typechecking
 
@@ -40,3 +40,7 @@ A `prompt.attachment` answer holds for the process and is asked again on resume,
 ## The auto-mode steer
 
 `steerRewrite` finds the one paragraph carrying the anchor phrase `read files with cat, head, or sed -n`, which both recorded wordings of the steer (relaxed and strict) carry, and replaces it with `STEER_REPLACEMENT`. A reminder carrying neither the anchor nor the words `the Bash tool` passes as it is. One that names the Bash tool with no anchor, carries the anchor in two paragraphs, or carries the wrapper passes as it is with a toast, which is how a reworded steer from a new Claude Code release shows up: add its wording as a test row and widen the match to it.
+
+## The Bash tool's commit-or-push line
+
+`commitLineRewrite` reads the Bash tool's description, which a `tool.describe` hook narrowed to the tool `Bash` receives from the engine's answer, and replaces the one sentence `Commit or push only when the user asks.` with `COMMIT_LINE_REPLACEMENT`, leaving the rest of its line and the description byte for byte; the hook keeps the engine's placement. A description carrying neither that sentence nor the words `only when the user asks` passes as it is. One that carries the sentence twice, or the words with no exact sentence, passes as it is with a toast, which is how a reworded line from a new Claude Code release shows up: add its wording as a test row and widen the match to it. The fixture is Claude Code 2.1.300's Git section of the description.
