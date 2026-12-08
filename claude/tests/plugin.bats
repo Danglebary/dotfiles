@@ -6,6 +6,7 @@
 
 REPLACEMENT="$BATS_TEST_DIRNAME/../plugin/hooks/replacement.ts"
 TOPIC="$BATS_TEST_DIRNAME/../base/guide/working-from-bash.md"
+GIT_TOPIC="$BATS_TEST_DIRNAME/../base/guide/git.md"
 
 # instruments <file> prints each name the file sets in backticks, once.
 instruments() {
@@ -44,4 +45,25 @@ missing_instruments() {
 
   [ "$status" -eq 0 ]
   [ "$output" = '`nonesuch`' ]
+}
+
+@test "the commit-or-push replacement names the Git topic" {
+  run grep --count --fixed-strings 'follows the Git topic in your instructions.' "$REPLACEMENT"
+
+  [ "$status" -eq 0 ]
+  [ "$output" = '1' ]
+}
+
+@test "the Git topic file opens with the Git heading" {
+  run head --lines=1 "$GIT_TOPIC"
+
+  [ "$status" -eq 0 ]
+  [ "$output" = '# Git' ]
+}
+
+@test "the Git topic holds the repository upkeep bullet" {
+  run grep --count --extended-regexp '^- \*\*Repository upkeep is yours, done without asking\.\*\*' "$GIT_TOPIC"
+
+  [ "$status" -eq 0 ]
+  [ "$output" = '1' ]
 }
