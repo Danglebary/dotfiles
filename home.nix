@@ -184,6 +184,13 @@ let
     - **A commit in a repository holding a Histra store carries the trailers that repository's ledger guide declares.** The schema is Histra's.
   '';
 
+  defaultBranchSettings.autoMode.allow = [
+    "Own Repository Merges: Running gh pr merge --merge on a pull request the session opened, in a repository under github.com/Danglebary or github.com/histra-dev, is allowed once the pull request's checks pass, except in a repository whose merges go through a merge verb of its own, which today is histra-dev/histra, merged through just workstream merge. Running gh pr merge with --admin, --squash, or --rebase stays outside this rule. The user does not review pull requests in their personal repositories and has dropped the go-ahead on merging them."
+  ];
+  defaultBranchGuide.git = ''
+    - **Landing your work on the default branch of my repositories is upkeep, done without asking.** These are the repositories under `github.com/Danglebary` and `github.com/histra-dev`. Merge the pull request you opened once its checks pass on its head, or, where the repository runs none, once its own gate passed locally on that head, through the repository's merge verb where it has one, such as `just workstream merge`, and through `gh pr merge --merge` otherwise. Push the default branch where the push fast-forwards the remote to a head whose gate passed.
+  '';
+
   personalReplacements.comments = ''
     # Comments
 
@@ -242,10 +249,15 @@ in
       Histra ledger; a Rust rules file on the comments Rust admits; and a Git
       topic line on the trailers a commit carries. It also turns
       claudeHome.mergeApproval.enable off at default priority, so a personal
-      machine merges without the go-ahead unless it turns the gate back on.
-      The dotfiles plugin's mod rewrites the steer in Claude Code's auto-mode
-      reminder, which a managed policy can refuse, so a machine under an
-      employer's policy leaves this off.
+      machine merges without the go-ahead unless it turns the gate back on;
+      while the gate is off, the overlay carries a Git topic line making a
+      merge of a session's own pull request, and a fast-forward push of the
+      default branch, upkeep in the user's own repositories, and an auto-mode
+      allow entry for gh pr merge --merge there. The
+      dotfiles plugin's mods rewrite the steer in Claude Code's auto-mode
+      reminder and the commit-or-push sentence in its Bash tool description,
+      which a managed policy can refuse, so a machine under an employer's
+      policy leaves this off.
     '';
   };
 
@@ -312,9 +324,11 @@ in
       Whether merging waits on the user's go-ahead: the overlay carries the
       rule as an extension of the Git topic and a permissions.ask entry for
       `gh pr merge`, so the harness prompts before that command runs whatever
-      the session's permission mode. The base layer carries neither, so turning
-      this off leaves a machine with no merge gate. It is on by default, and
-      off by default where claudeHome.personal.enable is on.
+      the session's permission mode. The base layer's Git topic has a change
+      reaching the default branch wait on the user's go-ahead unless another
+      rule names the repositories where it does not, and carries no ask entry,
+      so turning this off leaves a machine with no mechanical merge gate. It is
+      on by default, and off by default where claudeHome.personal.enable is on.
     '';
   };
 
@@ -331,10 +345,16 @@ in
     claudeHome.overlay.settings = lib.mkMerge [
       (lib.mkIf config.claudeHome.personal.enable personalSettings)
       (lib.mkIf config.claudeHome.mergeApproval.enable mergeApprovalSettings)
+      (lib.mkIf config.claudeHome.personal.enable (
+        if config.claudeHome.mergeApproval.enable then { } else defaultBranchSettings
+      ))
     ];
     claudeHome.overlay.guide = lib.mkMerge [
       (lib.mkIf config.claudeHome.personal.enable personalGuide)
       (lib.mkIf config.claudeHome.mergeApproval.enable mergeApprovalGuide)
+      (lib.mkIf config.claudeHome.personal.enable (
+        if config.claudeHome.mergeApproval.enable then { } else defaultBranchGuide
+      ))
     ];
     claudeHome.overlay.replacements = lib.mkIf config.claudeHome.personal.enable personalReplacements;
     claudeHome.overlay.rules = lib.mkIf config.claudeHome.personal.enable personalRules;
