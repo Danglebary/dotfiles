@@ -183,6 +183,11 @@ let
   personalGuide.git = ''
     - **A commit in a repository holding a Histra store carries the trailers that repository's ledger guide declares.** The schema is Histra's.
   '';
+  personalGuide.machines = ''
+    # Machines
+
+    - **My home server and my gaming PC each run the NixOS configuration in a repository of their own, and both checkouts stand on homelab-hl15.** homelab-hl15, the home server, runs `github.com/Danglebary/homelab`, checked out at `/opt/homelab`. inference-7900xtx, the gaming PC serving local models, runs `github.com/Danglebary/inference-7900xtx`, checked out at `/home/admin/projects/inference-7900xtx` and deployed from homelab-hl15. Each repository's `AGENTS.md` says how a change to it is built and rolled out.
+  '';
 
   defaultBranchSettings.autoMode.allow = [
     "Own Repository Merges: Running gh pr merge --merge on a pull request the session opened, in a repository under github.com/Danglebary or github.com/histra-dev, is allowed once the pull request's checks pass, except in a repository whose merges go through a merge verb of its own, which today is histra-dev/histra, merged through just workstream merge. Running gh pr merge with --admin, --squash, or --rebase stays outside this rule. The user does not review pull requests in their personal repositories and has dropped the go-ahead on merging them."

@@ -283,12 +283,6 @@
             touch $out
           '';
 
-          # The personal overlay's guide text is the personal settings' alone: a
-          # personal home composes its Comments topic in place of the base's, the
-          # Git topic's trailer line after the base's Git topic and no merge gate
-          # unless it turns the gate back on, and its Rust rules file under
-          # rules/overlay/; a machine that does not enable them writes none of it,
-          # and its composed guide holds none of the personal overlay's bullets.
           personalGuide =
             if builtins.hasAttr overlayCommentsReplacementPath (homeFiles self.homeManagerModules.default) then
               throw "claudeHome.personal.enable = false still writes ~/${overlayCommentsReplacementPath}."
@@ -329,9 +323,21 @@
                 grep --quiet --line-regexp --fixed-strings '  - "**/*.rs"' "$rust_rule"
                 grep --quiet --fixed-strings '#[expect(lint, reason = "…")]' "$rust_rule"
 
+                machines_topic="$(cat personal/topics/machines.md)"
+                [ "$machines_topic" = "$(cat "$overlay/guide/machines.md")" ]
+                [[ "$instructions" == *"$machines_topic"* ]]
+                machines_rule='checked out at `/opt/homelab`'
+                grep --quiet --fixed-strings -- "$machines_rule" personal/topics/machines.md
+                jq --exit-status '.topics[] | select(.name == "machines") | .layers == ["overlay"]' personal/manifest.json
+
                 bash ${./claude/bin}/compose impersonal ${./claude/base} ${overlayLayer self.homeManagerModules.default}
-                personal_bullets="$(cat "$overlay/guide/git.md" "$overlay/replacements/comments.md" "$rust_rule" | grep --extended-regexp '^- \*\*')"
+                if [ -e impersonal/topics/machines.md ]; then
+                  printf 'claudeHome.personal.enable = false composes the Machines topic\n' >&2
+                  exit 1
+                fi
+                personal_bullets="$(cat "$overlay/guide/git.md" "$overlay/guide/machines.md" "$overlay/replacements/comments.md" "$rust_rule" | grep --extended-regexp '^- \*\*')"
                 grep --quiet --fixed-strings -- "$trailer_rule" <<< "$personal_bullets"
+                grep --quiet --fixed-strings -- "$machines_rule" <<< "$personal_bullets"
                 while IFS= read -r bullet; do
                   if grep --quiet --recursive --fixed-strings -- "$bullet" impersonal; then
                     printf 'claudeHome.personal.enable = false composes the personal overlay line %s into the guide\n' "$bullet" >&2
