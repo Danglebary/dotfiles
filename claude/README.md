@@ -13,9 +13,11 @@ My global [Claude Code](https://claude.com/claude-code) configuration, which thi
 
 The module links `base/` and `bin/` into `~/.claude`. `compose` writes `CLAUDE.md`, `settings.json`, `rules/`, `topics/`, and `manifest.json` beside those links, and everything else in the directory is Claude Code's own state.
 
+`base/hone.toml` is a pack for hone, the style linter, holding the Markdown prose rules the base topics own. It sits in `base/` beside the layer's files, `compose` does not read it, and nothing links it into `$XDG_CONFIG_HOME/hone/` yet.
+
 ## Layers
 
-A layer is a directory holding any of four things, and its name is the directory's name:
+A layer is a directory holding any of four things `compose` reads, and its name is the directory's name:
 
 - `guide/<topic>.md` — instructions loaded into every session. One topic per subject, and every rule lives in exactly one topic.
 - `replacements/<topic>.md` — a topic an earlier layer carries, replaced whole.
