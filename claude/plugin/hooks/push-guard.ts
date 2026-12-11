@@ -337,20 +337,22 @@ export type GuardFailureVerdict = { readonly kind: GuardFailureVerdictKind }
  */
 export function pushVerdict(command: string): PushVerdict {
   const reading = shellReading(command)
+  const couldPush = isPushPossible(command)
   if (reading.kind === ShellReadingKind.unreadable) {
-    if (isPushPossible(command)) {
+    if (couldPush) {
       return refusal(`it may push, and ${reading.reason}`)
     }
     return clearVerdict()
   }
   if (!isPushNamed(command)) {
-    if (!reading.segments.some(isPushReachable)) {
+    const isReachable = reading.segments.some((segment) => isPushReachable({ segment, couldPush }))
+    if (!isReachable) {
       return clearVerdict()
     }
   }
   for (const segment of reading.segments) {
     assertCondition(segment.words.length > 0, 'a segment holds a word')
-    const verdict = segmentVerdict(segment)
+    const verdict = segmentVerdict({ segment, couldPush })
     if (verdict.kind === PushVerdictKind.refused) {
       return verdict
     }
@@ -406,11 +408,14 @@ function indirectionRefusal(name: string) {
   return refusal(`\`${name}\` runs commands this guard does not read`)
 }
 
-function isPushReachable(segment: ShellSegment) {
-  const start = commandStart(segment.words)
+function isPushReachable(options: { readonly segment: ShellSegment; readonly couldPush: boolean }) {
+  const words = options.segment.words
+  const start = commandStart(words)
   switch (start.kind) {
     case StartKind.none:
       return false
+    case StartKind.expanded:
+      return options.couldPush
     case StartKind.refused:
       return true
     case StartKind.found:
@@ -419,7 +424,7 @@ function isPushReachable(segment: ShellSegment) {
       start satisfies never
       return unreachable(start)
   }
-  const call = gitCall({ words: segment.words, index: start.index })
+  const call = gitCall({ words, index: start.index })
   switch (call.kind) {
     case GitCallKind.other:
     case GitCallKind.bare:
@@ -444,11 +449,17 @@ function isGitSubcommandKnown(subcommand: string) {
   return gitEvaluators.has(subcommand)
 }
 
-function segmentVerdict(segment: ShellSegment): PushVerdict {
+function segmentVerdict(options: { readonly segment: ShellSegment; readonly couldPush: boolean }): PushVerdict {
+  const segment = options.segment
   const words = segment.words
   const start = commandStart(words)
   switch (start.kind) {
     case StartKind.none:
+      return gitVariableVerdict(words)
+    case StartKind.expanded:
+      if (options.couldPush) {
+        return refusal(start.reason)
+      }
       return gitVariableVerdict(words)
     case StartKind.refused:
       return refusal(start.reason)
@@ -729,12 +740,14 @@ function hiddenGitVerdict(options: { readonly name: string; readonly words: read
 }
 
 const StartKind = {
+  expanded: 'expanded',
   found: 'found',
   none: 'none',
   refused: 'refused',
 } as const
 
 type Start =
+  | { readonly kind: typeof StartKind.expanded; readonly reason: string }
   | { readonly kind: typeof StartKind.found; readonly index: number }
   | { readonly kind: typeof StartKind.none }
   | { readonly kind: typeof StartKind.refused; readonly reason: string }
@@ -753,7 +766,7 @@ function commandStart(words: readonly ShellWord[]): Start {
     }
     const expanded = expandedWordVerdict([word])
     if (expanded.kind === PushVerdictKind.refused) {
-      return { kind: StartKind.refused, reason: expanded.reason }
+      return { kind: StartKind.expanded, reason: expanded.reason }
     }
     if (prefixWords.includes(word.text)) {
       index += 1

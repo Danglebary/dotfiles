@@ -119,6 +119,7 @@ const CLEAR_ROWS: readonly { name: string; command: string }[] = [
   { name: 'an awk program naming push beside a logical or', command: "awk '$2 == \"push\" || $2 == \"pull\" { print }' calls.tsv" },
   { name: 'an awk program naming push beside a regex alternation', command: "awk '/^(push|pull)$/ && seen_push { exit }' calls.tsv" },
   { name: 'an awk program file read beside a push', command: 'awk -f "$S/classify.awk" calls.tsv && git push origin feature' },
+  { name: 'a quoted command word the shell expands with no push or git', command: '"$bin" --version' },
 ]
 
 const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[] = [
@@ -210,6 +211,8 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
   { name: 'a push in a heredoc fed to bash', command: "bash <<'EOF'\ngit push -f origin main\nEOF", reason: fedReason('bash') },
   { name: 'a forcing push echoed into a shell', command: 'echo "git push --force origin main" | sh', reason: fedReason('sh') },
   { name: 'a push run through a variable naming git', command: '$GIT push -f origin main', reason: expandedReason('$GIT') },
+  { name: 'a forcing push run through a quoted command word', command: '"$bin" push -f origin main', reason: expandedReason('$bin') },
+  { name: 'a forcing push run through a command word', command: '$g push --force origin main', reason: expandedReason('$g') },
   {
     name: 'a push run through a substituted git',
     command: '"$(command -v git)" push -f origin main',
