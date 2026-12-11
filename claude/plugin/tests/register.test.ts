@@ -135,7 +135,7 @@ test('a commit-or-push line the mod does not recognize reaches the model as it i
 })
 
 const PUSH_RULE =
-  'A command that can push runs only where each push in it is a plain `git push [--force-with-lease] <remote> <branch>` in literal words, run directly or through `timeout`, `nice`, `nohup`, `env`, `command`, or `nix develop --command`, and none force-updates or deletes main or master. History pushed to main or master is fixed: correct it with a new commit on top and push that without force.'
+  'A command that can push runs only where each push in it is a `git push` in literal words that names its branch wherever it forces, deletes, or prunes, run directly or through `timeout`, `nice`, `nohup`, `env`, `command`, or `nix develop --command`, no shell or interpreter in it runs text naming push, and none force-updates or deletes main or master. History pushed to main or master is fixed: correct it with a new commit on top and push that without force.'
 const CORE_RESULT = 'the command ran'
 
 async function coreRun(_engine: EngineInterface, _e: ToolCallInput) {
@@ -158,12 +158,12 @@ test('a command that pushes nothing runs', async ($, on) => {
   expect(answer.result).toBe(CORE_RESULT)
 })
 
-test('a push naming no refspec is refused before it runs', async ($, on) => {
+test('a forcing push naming no refspec is refused before it runs', async ($, on) => {
   on('tool.call', coreRun)
 
   const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force' })
 
   expect(answer.deny).toBe(
-    `dotfiles refused this command, because its push names no refspec, so configuration chooses what it sends. ${PUSH_RULE}`,
+    `dotfiles refused this command, because it forces, deletes, or prunes with no refspec, so configuration chooses the branches it rewrites. ${PUSH_RULE}`,
   )
 })

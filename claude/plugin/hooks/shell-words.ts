@@ -4,12 +4,16 @@ const SUBSTITUTION_DEPTH_MAX = 8
 const BLANK_CHARACTERS = ' \t'
 const SEPARATOR_CHARACTERS = ';&'
 const REDIRECTION_CHARACTERS = '<>'
+const INPUT_REDIRECTION = '<'
 const REDIRECTION_SUFFIX_CHARACTERS = '>&|'
 const DESCRIPTOR_PATTERN = /^[0-9]+$/
 const DESCRIPTOR_CHARACTER_PATTERN = /[0-9-]/
 const LEADING_TABS_PATTERN = /^\t+/
 const GLOB_CHARACTERS = '*?['
 const BRACE_CHARACTERS = '{}'
+const BRACE_EXPANSION_PATTERN = /\{[^{}]*(,|\.\.)[^{}]*\}/
+const ALL_POSITIONAL_PARAMETERS = '$@'
+const ARRAY_ALL_ELEMENTS = '[@]'
 const ansiEscapes: ReadonlyMap<string, string> = new Map([
   ['n', '\n'],
   ['t', '\t'],
@@ -26,7 +30,7 @@ const ansiEscapes: ReadonlyMap<string, string> = new Map([
   ['?', '?'],
 ])
 
-export type ShellWord = { readonly text: string; readonly isLiteral: boolean }
+export type ShellWord = { readonly text: string; readonly isLiteral: boolean; readonly isOneField: boolean }
 
 export type ShellSegment = {
   readonly words: readonly ShellWord[]
@@ -52,7 +56,8 @@ export type ShellReading = { [K in ShellReadingKind]: ShellReadingMember<K> }[Sh
 /**
  * Splits a shell command into its simple commands, one segment per command between separators, subshell
  * parentheses, and newlines, with each command substitution's commands as segments of their own. A segment
- * carries its words, the here-strings and heredoc bodies redirected into it as its inputs, and the segment
+ * carries its words, the here-strings, heredoc bodies, and input process substitutions redirected into it as
+ * its inputs, with each process substitution's commands as segments of their own, and the segment
  * a pipe feeds it from as its pipe source. Comments and redirection targets carry no words, and a word
  * holding an expansion, a glob, or a brace is marked as not literal.
  */
@@ -133,6 +138,8 @@ class ShellLexer {
   #word = ''
   #isWordStarted = false
   #isWordLiteral = true
+  #isWordOneField = true
+  #isDoubleQuoted = false
   #isWordBraced = false
   #role: WordRole = WordRole.argument
   #parenthesisDepth = 0
@@ -222,6 +229,11 @@ class ShellLexer {
       }
     }
     if (REDIRECTION_CHARACTERS.includes(character)) {
+      if (this.#character(1) === '(') {
+        if (!this.#isWordStarted) {
+          return this.#readProcessSubstitution(character)
+        }
+      }
       this.#dropDescriptorWord()
       this.#finishWord()
       this.#readRedirection()
@@ -284,6 +296,7 @@ class ShellLexer {
   #readPlain(character: string) {
     if (GLOB_CHARACTERS.includes(character)) {
       this.#isWordLiteral = false
+      this.#isWordOneField = false
     }
     if (BRACE_CHARACTERS.includes(character)) {
       this.#isWordBraced = true
@@ -322,17 +335,21 @@ class ShellLexer {
 
   #readDoubleQuoted() {
     this.#index += 1
+    this.#isDoubleQuoted = true
     while (this.#index < this.#text.length) {
       const character = this.#character(0)
       if (character === '"') {
         this.#index += 1
+        this.#isDoubleQuoted = false
         return stepContinued()
       }
       const step = this.#readDoubleQuotedPart(character)
       if (step.kind === StepKind.failed) {
+        this.#isDoubleQuoted = false
         return step
       }
     }
+    this.#isDoubleQuoted = false
     return stepFailed('a double quote in it is never closed')
   }
 
@@ -403,12 +420,86 @@ class ShellLexer {
 
   #readExpansion() {
     this.#isWordLiteral = false
-    if (this.#character(1) !== '(') {
-      this.#word += '$'
-      this.#index += 1
-      return stepContinued()
+    const following = this.#character(1)
+    if (following === '{') {
+      return this.#readEnclosedExpansion({ opening: '{', closing: '}', start: this.#index + 2 })
     }
-    return this.#readSubstitution()
+    if (following === '(') {
+      if (this.#character(2) === '(') {
+        return this.#readEnclosedExpansion({ opening: '(', closing: ')', start: this.#index + 2 })
+      }
+      if (!this.#isDoubleQuoted) {
+        this.#isWordOneField = false
+      }
+      return this.#readSubstitution()
+    }
+    if (!this.#isDoubleQuoted || this.#text.startsWith(ALL_POSITIONAL_PARAMETERS, this.#index)) {
+      this.#isWordOneField = false
+    }
+    this.#word += '$'
+    this.#index += 1
+    return stepContinued()
+  }
+
+  #readEnclosedExpansion(options: { readonly opening: string; readonly closing: string; readonly start: number }) {
+    const start = this.#index
+    let depth = 1
+    let index = options.start
+    while (index < this.#text.length) {
+      const character = this.#text.charAt(index)
+      if (character === '\\') {
+        index += 2
+        continue
+      }
+      if (character === '`') {
+        return stepFailed('a backtick inside a parameter or arithmetic expansion in it is not read')
+      }
+      if (this.#text.startsWith('$(', index)) {
+        if (this.#text.charAt(index + 2) !== '(') {
+          const end = this.#adoptedSubstitutionEnd(index)
+          if (end === undefined) {
+            return stepFailed('a command substitution inside an expansion in it is not read')
+          }
+          index = end
+          continue
+        }
+      }
+      if (character === options.opening) {
+        depth += 1
+      }
+      if (character === options.closing) {
+        depth -= 1
+        if (depth === 0) {
+          return this.#finishEnclosedExpansion({ start, end: index + 1 })
+        }
+      }
+      index += 1
+    }
+    return stepFailed('a parameter or arithmetic expansion in it is never closed')
+  }
+
+  #finishEnclosedExpansion(options: { readonly start: number; readonly end: number }) {
+    const expansion = this.#text.slice(options.start, options.end)
+    if (!this.#isDoubleQuoted || expansion.includes(ARRAY_ALL_ELEMENTS)) {
+      this.#isWordOneField = false
+    }
+    this.#word += expansion
+    this.#index = options.end
+    return stepContinued()
+  }
+
+  #adoptedSubstitutionEnd(index: number) {
+    if (this.#depth >= SUBSTITUTION_DEPTH_MAX) {
+      return undefined
+    }
+    const inner = new ShellLexer({ text: this.#text, start: index + 2, depth: this.#depth + 1, isSubstitution: true })
+    const outcome = inner.read()
+    if (outcome.kind === LexOutcomeKind.unreadable) {
+      return undefined
+    }
+    assertCondition(this.#text.charAt(outcome.end) === ')', 'a substitution ends at its closing parenthesis')
+    this.#adoptSegments(outcome.segments)
+    return outcome.end + 1
   }
 
   #readSubstitution() {
@@ -436,6 +527,9 @@ class ShellLexer {
   #readBackticks() {
     const start = this.#index
     this.#isWordLiteral = false
+    if (!this.#isDoubleQuoted) {
+      this.#isWordOneField = false
+    }
     let close = start + 1
     while (close < this.#text.length) {
       const character = this.#text.charAt(close)
@@ -463,6 +557,31 @@ class ShellLexer {
     this.#index = close + 1
     this.#word += this.#text.slice(start, this.#index)
     return stepContinued()
+  }
+
+  #readProcessSubstitution(direction: string) {
+    const start = this.#index
+    if (this.#depth >= SUBSTITUTION_DEPTH_MAX) {
+      return nestingFailure()
+    }
+    const inner = new ShellLexer({ text: this.#text, start: start + 2, depth: this.#depth + 1, isSubstitution: true })
+    const outcome = inner.read()
+    switch (outcome.kind) {
+      case LexOutcomeKind.unreadable:
+        return stepFailed(outcome.reason)
+      case LexOutcomeKind.read:
+        assertCondition(this.#text.charAt(outcome.end) === ')', 'a process substitution ends at its closing parenthesis')
+        this.#adoptSegments(outcome.segments)
+        if (direction === INPUT_REDIRECTION) {
+          this.#inputs.push(this.#text.slice(start + 2, outcome.end))
+        }
+        this.#role = WordRole.argument
+        this.#index = outcome.end + 1
+        return stepContinued()
+      default:
+        outcome satisfies never
+        return unreachable(outcome)
+    }
   }
 
   #adoptSegments(segments: readonly ShellSegment[]) {
@@ -568,12 +687,14 @@ class ShellLexer {
       return
     }
     let isLiteral = this.#isWordLiteral
+    let isOneField = this.#isWordOneField
     if (this.#isWordBraced) {
-      if (!isReservedBrace(this.#word)) {
+      if (BRACE_EXPANSION_PATTERN.test(this.#word)) {
         isLiteral = false
+        isOneField = false
       }
     }
-    const word: ShellWord = { text: this.#word, isLiteral }
+    const word: ShellWord = { text: this.#word, isLiteral, isOneField }
     switch (this.#role) {
       case WordRole.argument:
         this.#words.push(word)
@@ -601,6 +722,7 @@ class ShellLexer {
     this.#word = ''
     this.#isWordStarted = false
     this.#isWordLiteral = true
+    this.#isWordOneField = true
     this.#isWordBraced = false
   }
 
@@ -619,15 +741,5 @@ class ShellLexer {
     this.#pipeSources = []
     const finished: readonly ShellSegment[] = [segment]
     return finished
-  }
-}
-
-function isReservedBrace(text: string) {
-  switch (text) {
-    case '{':
-    case '}':
-      return true
-    default:
-      return false
   }
 }

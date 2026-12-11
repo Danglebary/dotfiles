@@ -11,7 +11,7 @@ const PUSH_REFUSAL_OPENING = 'dotfiles refused this command, because'
 const PUSH_FAILURE_OPENING =
   'dotfiles did not run this command, because its guard on force pushes and deletions of main and master failed'
 const PUSH_RULE =
-  'A command that can push runs only where each push in it is a plain `git push [--force-with-lease] <remote> <branch>` in literal words, run directly or through `timeout`, `nice`, `nohup`, `env`, `command`, or `nix develop --command`, and none force-updates or deletes main or master. History pushed to main or master is fixed: correct it with a new commit on top and push that without force.'
+  'A command that can push runs only where each push in it is a `git push` in literal words that names its branch wherever it forces, deletes, or prunes, run directly or through `timeout`, `nice`, `nohup`, `env`, `command`, or `nix develop --command`, no shell or interpreter in it runs text naming push, and none force-updates or deletes main or master. History pushed to main or master is fixed: correct it with a new commit on top and push that without force.'
 
 export const register: Register = on => {
   on('prompt.attachment', { type: 'auto_mode' }, async ($, e, next) => {

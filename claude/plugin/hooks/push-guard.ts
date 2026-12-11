@@ -1,4 +1,6 @@
 import { assertCondition, unreachable } from './assert'
+import type { FilterReading } from './filter-programs'
+import { awkReading, FilterReadingKind, sedReading } from './filter-programs'
 import type { ShellSegment, ShellWord } from './shell-words'
 import { ShellReadingKind, shellReading } from './shell-words'
 
@@ -8,9 +10,17 @@ const GIT_PROGRAM = 'git'
 const NIX_PROGRAM = 'nix'
 const GIT_DASHED_PREFIX = 'git-'
 const GIT_ENVIRONMENT_PREFIX = 'GIT_'
+const GIT_VARIABLE_PATTERN = /^(GIT_[A-Za-z0-9_]*)(=|$)/
 const GIT_WORD_PATTERN = /\bgit\b/
+const CONFIG_ENVIRONMENT_OPTION = '--config-env'
+const CONFIG_REASON = '`git config` sets git configuration, which can change what a push does'
+const CONFIG_SET_VERB = 'set'
+const PIPELINE_LENGTH_MAX = 4096
+const LONG_OPTION_ABBREVIATION_LENGTH_MIN = 3
+const SHELL_OPTION_UNSET_PREFIX = '+'
+const SHELL_COMMAND_FLAG = 'c'
 const QUOTING_PATTERN = /['"\\]/g
-const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/
+const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/
 const WHITESPACE_PATTERN = /\s+/
 const PATH_SEPARATOR = '/'
 const OPTION_PREFIX = '-'
@@ -43,28 +53,63 @@ const protectedBranches: readonly string[] = ['main', 'master']
 const branchPrefixes: readonly string[] = ['refs/heads/', 'heads/']
 const currentBranchNames: readonly string[] = ['HEAD', '@']
 const prefixWords: readonly string[] = ['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until']
-const interpreters: readonly string[] = [
-  'sh',
-  'bash',
-  'zsh',
-  'dash',
-  'ksh',
-  'fish',
-  'eval',
-  'exec',
-  'source',
-  '.',
-  'ssh',
-  'sudo',
-  'doas',
-  'xargs',
-  'find',
-  'watch',
-  'parallel',
+const testWords: readonly string[] = ['[', '[[']
+const SHELL_VALUED_FLAGS = 'oO'
+const dataCommands: readonly string[] = [
+  'cat',
+  'tail',
+  'head',
+  'tee',
+  'grep',
+  'rg',
+  'wc',
+  'sort',
+  'jq',
+  'echo',
+  'printf',
+  'which',
+  'whereis',
+  'type',
 ]
+const declarationCommands: readonly string[] = ['export', 'declare', 'typeset', 'local', 'readonly', 'env']
+const gitInertVariables: readonly string[] = [
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_AUTHOR_DATE',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
+  'GIT_COMMITTER_DATE',
+  'GIT_CONFIG_NOSYSTEM',
+]
+const gitConfigRemovals: readonly string[] = ['GIT_CONFIG_GLOBAL=/dev/null', 'GIT_CONFIG_SYSTEM=/dev/null']
+const gitPathOptions: readonly string[] = ['-C', '--git-dir', '--work-tree']
 const nixShellVerbs: readonly string[] = ['develop', 'shell']
 const nixCommandOptions: readonly string[] = ['--command', '-c']
-const configOptions: readonly string[] = ['-c', '--config-env']
+const configOptions: readonly string[] = ['-c', CONFIG_ENVIRONMENT_OPTION]
+const configWritingOptions: readonly string[] = [
+  '--add',
+  '--unset',
+  '--unset-all',
+  '--replace-all',
+  '--rename-section',
+  '--remove-section',
+  '--edit',
+  '-e',
+]
+const configReadingOptions: readonly string[] = [
+  '--get',
+  '--get-all',
+  '--get-regexp',
+  '--get-urlmatch',
+  '--get-color',
+  '--get-colorbool',
+  '--list',
+  '-l',
+]
+const configValuedOptions: readonly string[] = ['--file', '-f', '--blob', '--type', '--default', '--comment', '--value']
+const configReadingVerbs: readonly string[] = ['get', 'list']
+const configWritingVerbs: readonly string[] = ['unset', 'rename-section', 'remove-section', 'edit']
+const configIdentityKeys: readonly string[] = ['user.name', 'user.email']
 const forcingOptions: readonly string[] = ['-f', '--force', '--force-with-lease']
 const deletingOptions: readonly string[] = ['-d', '--delete']
 const everyBranchOptions: readonly string[] = ['--all', '--branches']
@@ -81,6 +126,7 @@ type Runner = { readonly grammar: OptionGrammar; readonly operandCount: number }
 const runnerGrammar: OptionGrammar = { flags: [], valued: [], isInterleaved: false, isAssigning: false }
 const runners: ReadonlyMap<string, Runner> = new Map([
   ['nohup', { grammar: runnerGrammar, operandCount: 0 }],
+  ['exec', { grammar: { ...runnerGrammar, flags: ['-c', '-l'], valued: ['-a'] }, operandCount: 0 }],
   ['command', { grammar: { ...runnerGrammar, flags: ['-p', '-v', '-V'] }, operandCount: 0 }],
   ['nice', { grammar: { ...runnerGrammar, valued: ['-n', '--adjustment'] }, operandCount: 0 }],
   [
@@ -121,6 +167,13 @@ const gitGlobalGrammar: OptionGrammar = {
     '--glob-pathspecs',
     '--noglob-pathspecs',
     '--icase-pathspecs',
+    '-v',
+    '--version',
+    '-h',
+    '--help',
+    '--html-path',
+    '--man-path',
+    '--info-path',
   ],
   valued: ['-C', '--git-dir', '--work-tree', '--attr-source', ...configOptions],
   isInterleaved: false,
@@ -168,6 +221,93 @@ const pushGrammar: OptionGrammar = {
   isAssigning: false,
 }
 
+const EvaluationKind = {
+  options: 'options',
+  always: 'always',
+  shell: 'shell',
+  sed: 'sed',
+  awk: 'awk',
+} as const
+
+type Evaluation =
+  | {
+      readonly kind: typeof EvaluationKind.options
+      readonly shortFlags: string
+      readonly longOptions: readonly string[]
+      readonly words: readonly string[]
+    }
+  | { readonly kind: typeof EvaluationKind.always }
+  | { readonly kind: typeof EvaluationKind.shell }
+  | { readonly kind: typeof EvaluationKind.sed }
+  | { readonly kind: typeof EvaluationKind.awk }
+
+type Evaluator = { readonly evaluation: Evaluation; readonly isStdinCode: boolean }
+
+const optionsEvaluation = { kind: EvaluationKind.options, shortFlags: '', longOptions: [], words: [] } as const
+const alwaysEvaluation: Evaluation = { kind: EvaluationKind.always }
+const shellEvaluator: Evaluator = { evaluation: { kind: EvaluationKind.shell }, isStdinCode: true }
+const commandRunnerEvaluator: Evaluator = { evaluation: alwaysEvaluation, isStdinCode: true }
+const sedEvaluator: Evaluator = { evaluation: { kind: EvaluationKind.sed }, isStdinCode: false }
+const awkEvaluator: Evaluator = { evaluation: { kind: EvaluationKind.awk }, isStdinCode: false }
+const pythonEvaluator: Evaluator = { evaluation: { ...optionsEvaluation, shortFlags: 'c' }, isStdinCode: true }
+const javascriptEvaluator: Evaluator = {
+  evaluation: { ...optionsEvaluation, shortFlags: 'ep', longOptions: ['--eval', '--print'] },
+  isStdinCode: true,
+}
+const programEvaluators: ReadonlyMap<string, Evaluator> = new Map([
+  ['sh', shellEvaluator],
+  ['bash', shellEvaluator],
+  ['zsh', shellEvaluator],
+  ['dash', shellEvaluator],
+  ['ksh', shellEvaluator],
+  ['fish', shellEvaluator],
+  ['eval', commandRunnerEvaluator],
+  ['source', shellEvaluator],
+  ['.', shellEvaluator],
+  ['ssh', commandRunnerEvaluator],
+  ['sudo', commandRunnerEvaluator],
+  ['doas', commandRunnerEvaluator],
+  ['watch', commandRunnerEvaluator],
+  ['parallel', commandRunnerEvaluator],
+  ['xargs', commandRunnerEvaluator],
+  ['python', pythonEvaluator],
+  ['python3', pythonEvaluator],
+  ['node', javascriptEvaluator],
+  ['bun', javascriptEvaluator],
+  ['deno', { evaluation: { ...optionsEvaluation, words: ['eval'] }, isStdinCode: true }],
+  ['perl', { evaluation: { ...optionsEvaluation, shortFlags: 'eE' }, isStdinCode: true }],
+  ['ruby', { evaluation: { ...optionsEvaluation, shortFlags: 'e' }, isStdinCode: true }],
+  ['find', { evaluation: { ...optionsEvaluation, words: ['-exec', '-execdir', '-ok', '-okdir'] }, isStdinCode: false }],
+  ['man', { evaluation: { ...optionsEvaluation, shortFlags: 'PH', longOptions: ['--pager', '--html'] }, isStdinCode: false }],
+  ['sed', sedEvaluator],
+  ['gsed', sedEvaluator],
+  ['awk', awkEvaluator],
+  ['gawk', awkEvaluator],
+  ['mawk', awkEvaluator],
+  ['nawk', awkEvaluator],
+])
+const uploadPackEvaluator: Evaluator = {
+  evaluation: { ...optionsEvaluation, longOptions: ['--upload-pack'] },
+  isStdinCode: false,
+}
+const gitEvaluators: ReadonlyMap<string, Evaluator> = new Map([
+  ['rebase', { evaluation: { ...optionsEvaluation, shortFlags: 'x', longOptions: ['--exec'] }, isStdinCode: false }],
+  ['difftool', { evaluation: { ...optionsEvaluation, shortFlags: 'x', longOptions: ['--extcmd'] }, isStdinCode: false }],
+  ['bisect', { evaluation: { ...optionsEvaluation, words: ['run'] }, isStdinCode: false }],
+  ['filter-branch', { evaluation: alwaysEvaluation, isStdinCode: false }],
+  ['submodule', { evaluation: { ...optionsEvaluation, words: ['foreach'] }, isStdinCode: false }],
+  [
+    'grep',
+    { evaluation: { ...optionsEvaluation, shortFlags: 'O', longOptions: ['--open-files-in-pager'] }, isStdinCode: false },
+  ],
+  ['fetch', uploadPackEvaluator],
+  ['pull', uploadPackEvaluator],
+  ['ls-remote', uploadPackEvaluator],
+  ['clone', { evaluation: { ...optionsEvaluation, shortFlags: 'u', longOptions: ['--upload-pack'] }, isStdinCode: false }],
+  ['archive', { evaluation: { ...optionsEvaluation, longOptions: ['--exec'] }, isStdinCode: false }],
+  ['fetch-pack', { evaluation: { ...optionsEvaluation, longOptions: ['--upload-pack', '--exec'] }, isStdinCode: false }],
+])
+
 export const PushVerdictKind = {
   clear: 'clear',
   refused: 'refused',
@@ -207,9 +347,6 @@ export function pushVerdict(command: string): PushVerdict {
     if (!reading.segments.some(isPushReachable)) {
       return clearVerdict()
     }
-  }
-  if (command.includes(GIT_ENVIRONMENT_PREFIX)) {
-    return refusal(`it names a \`${GIT_ENVIRONMENT_PREFIX}\` environment variable, which can change what a push does`)
   }
   for (const segment of reading.segments) {
     assertCondition(segment.words.length > 0, 'a segment holds a word')
@@ -293,11 +430,18 @@ function isPushReachable(segment: ShellSegment) {
       if (!call.subcommand.isLiteral) {
         return true
       }
-      return !gitBuiltins.has(call.subcommand.text)
+      return !isGitSubcommandKnown(call.subcommand.text)
     default:
       call satisfies never
       return unreachable(call)
   }
+}
+
+function isGitSubcommandKnown(subcommand: string) {
+  if (gitBuiltins.has(subcommand)) {
+    return true
+  }
+  return gitEvaluators.has(subcommand)
 }
 
 function segmentVerdict(segment: ShellSegment): PushVerdict {
@@ -305,7 +449,7 @@ function segmentVerdict(segment: ShellSegment): PushVerdict {
   const start = commandStart(words)
   switch (start.kind) {
     case StartKind.none:
-      return clearVerdict()
+      return gitVariableVerdict(words)
     case StartKind.refused:
       return refusal(start.reason)
     case StartKind.found:
@@ -316,28 +460,54 @@ function segmentVerdict(segment: ShellSegment): PushVerdict {
   }
   const word = words[start.index]
   assertCondition(word !== undefined, 'a command word stands where the reading found it')
-  assertCondition(word.isLiteral, 'a found command word is literal')
+  assertCondition(word.isLiteral || testWords.includes(word.text), 'a found command word is literal or a test')
   const name = programName(word.text)
-  if (interpreters.includes(name)) {
-    return indirectionRefusal(name)
+  let declared: readonly ShellWord[] = words.slice(0, start.index)
+  if (declarationCommands.includes(name)) {
+    declared = words
   }
-  if (isPushNamed(fedText(segment))) {
-    return refusal(`\`${name}\` is fed text naming push`)
+  const variables = gitVariableVerdict(declared)
+  if (variables.kind === PushVerdictKind.refused) {
+    return variables
+  }
+  const operands = words.slice(start.index + 1)
+  const evaluator = programEvaluators.get(name)
+  if (evaluator !== undefined) {
+    return evaluatorVerdict({ label: name, evaluator, operands, fed: fedText(segment) })
   }
   const call = gitCall({ words, index: start.index })
   switch (call.kind) {
     case GitCallKind.other:
-      return hiddenGitVerdict({ name, words: words.slice(start.index + 1) })
+      if (dataCommands.includes(name)) {
+        return clearVerdict()
+      }
+      return hiddenGitVerdict({ name, words: operands })
     case GitCallKind.bare:
       return clearVerdict()
     case GitCallKind.refused:
       return refusal(call.reason)
     case GitCallKind.subcommand:
-      return gitVerdict(call)
+      return gitVerdict({ call, fed: fedText(segment) })
     default:
       call satisfies never
       return unreachable(call)
   }
+}
+
+function gitVariableVerdict(words: readonly ShellWord[]) {
+  for (const word of words) {
+    const match = GIT_VARIABLE_PATTERN.exec(word.text)
+    if (match !== null) {
+      const variable = match[1]
+      assertCondition(variable !== undefined, 'a git variable match captures its name')
+      if (!gitInertVariables.includes(variable)) {
+        if (!gitConfigRemovals.includes(word.text)) {
+          return refusal(`it names a \`${GIT_ENVIRONMENT_PREFIX}\` environment variable, which can change what a push does`)
+        }
+      }
+    }
+  }
+  return clearVerdict()
 }
 
 function fedText(segment: ShellSegment) {
@@ -345,10 +515,191 @@ function fedText(segment: ShellSegment) {
   for (const input of segment.inputs) {
     texts.push(input)
   }
-  for (const source of segment.pipeSources) {
+  let sources = segment.pipeSources
+  for (let length = 0; sources.length > 0; length += 1) {
+    assertCondition(length < PIPELINE_LENGTH_MAX, 'a pipeline stays below its length bound')
+    const source = sources[0]
+    assertCondition(source !== undefined, 'a pipe has a source')
+    assertCondition(sources.length === 1, 'a pipe has one source')
     texts.push(joinedText(source.words))
+    for (const input of source.inputs) {
+      texts.push(input)
+    }
+    sources = source.pipeSources
   }
   return texts.join('\n')
+}
+
+const EvaluationReadingKind = {
+  evaluating: 'evaluating',
+  inert: 'inert',
+} as const
+
+type EvaluationReading =
+  | { readonly kind: typeof EvaluationReadingKind.evaluating; readonly words: readonly ShellWord[] }
+  | { readonly kind: typeof EvaluationReadingKind.inert }
+
+function evaluatorVerdict(options: {
+  readonly label: string
+  readonly evaluator: Evaluator
+  readonly operands: readonly ShellWord[]
+  readonly fed: string
+}) {
+  if (options.evaluator.isStdinCode) {
+    if (isPushNamed(options.fed)) {
+      return refusal(`\`${options.label}\` is fed text naming push`)
+    }
+  }
+  const reading = evaluationReading({ evaluation: options.evaluator.evaluation, operands: options.operands })
+  if (reading.kind === EvaluationReadingKind.inert) {
+    return clearVerdict()
+  }
+  const expanded = expandedWordVerdict(reading.words)
+  if (expanded.kind === PushVerdictKind.refused) {
+    return expanded
+  }
+  const texts = Array.from(reading.words, wordText)
+  texts.push(options.fed)
+  if (isPushNamed(texts.join('\n'))) {
+    return refusal(`\`${options.label}\` evaluates text naming push`)
+  }
+  return clearVerdict()
+}
+
+function evaluationReading(options: { readonly evaluation: Evaluation; readonly operands: readonly ShellWord[] }) {
+  const evaluation = options.evaluation
+  const operands = options.operands
+  const texts = Array.from(operands, wordText)
+  switch (evaluation.kind) {
+    case EvaluationKind.always: {
+      const evaluating: EvaluationReading = { kind: EvaluationReadingKind.evaluating, words: operands }
+      return evaluating
+    }
+    case EvaluationKind.shell:
+      return shellEvaluationReading(operands)
+    case EvaluationKind.sed: {
+      const reading = sedReading(texts)
+      return filterEvaluationReading({ reading, operands })
+    }
+    case EvaluationKind.awk: {
+      const reading = awkReading(texts)
+      return filterEvaluationReading({ reading, operands })
+    }
+    case EvaluationKind.options:
+      return optionEvaluationReading({ evaluation, operands })
+    default:
+      evaluation satisfies never
+      return unreachable(evaluation)
+  }
+}
+
+function optionEvaluationReading(options: {
+  readonly evaluation: Extract<Evaluation, { readonly kind: typeof EvaluationKind.options }>
+  readonly operands: readonly ShellWord[]
+}): EvaluationReading {
+  const evaluation = options.evaluation
+  const operands = options.operands
+  for (const [index, operand] of operands.entries()) {
+    const text = operand.text
+    if (evaluation.words.includes(text)) {
+      return { kind: EvaluationReadingKind.evaluating, words: operands.slice(index + 1) }
+    }
+    if (!isOptionWord(text)) {
+      continue
+    }
+    const following = operands.slice(index + 1, index + 2)
+    if (text.startsWith(LONG_OPTION_PREFIX)) {
+      const separatorIndex = text.indexOf(VALUE_SEPARATOR)
+      const name = separatorIndex < 0 ? text : text.slice(0, separatorIndex)
+      if (isLongOptionNamed({ name, candidates: evaluation.longOptions })) {
+        if (separatorIndex < 0) {
+          return { kind: EvaluationReadingKind.evaluating, words: following }
+        }
+        const value: ShellWord = {
+          text: text.slice(separatorIndex + VALUE_SEPARATOR.length),
+          isLiteral: operand.isLiteral,
+          isOneField: operand.isOneField,
+        }
+        return { kind: EvaluationReadingKind.evaluating, words: [value] }
+      }
+      continue
+    }
+    const letters = Array.from(text.slice(OPTION_PREFIX.length))
+    for (const [letterIndex, letter] of letters.entries()) {
+      if (evaluation.shortFlags.includes(letter)) {
+        const attached = letters.slice(letterIndex + 1).join('')
+        if (attached === '') {
+          return { kind: EvaluationReadingKind.evaluating, words: following }
+        }
+        const value: ShellWord = { text: attached, isLiteral: operand.isLiteral, isOneField: operand.isOneField }
+        return { kind: EvaluationReadingKind.evaluating, words: [value] }
+      }
+    }
+  }
+  return { kind: EvaluationReadingKind.inert }
+}
+
+function filterEvaluationReading(options: {
+  readonly reading: FilterReading
+  readonly operands: readonly ShellWord[]
+}): EvaluationReading {
+  const reading = options.reading
+  switch (reading.kind) {
+    case FilterReadingKind.inert:
+      return { kind: EvaluationReadingKind.inert }
+    case FilterReadingKind.executing: {
+      const words: ShellWord[] = []
+      for (const programIndex of reading.programIndexes) {
+        const word = options.operands[programIndex]
+        assertCondition(word !== undefined, 'a program index names an operand')
+        words.push(word)
+      }
+      return { kind: EvaluationReadingKind.evaluating, words }
+    }
+    default:
+      reading satisfies never
+      return unreachable(reading)
+  }
+}
+
+function isLongOptionNamed(options: { readonly name: string; readonly candidates: readonly string[] }) {
+  if (options.name.length < LONG_OPTION_ABBREVIATION_LENGTH_MIN) {
+    return false
+  }
+  for (const candidate of options.candidates) {
+    if (candidate.startsWith(options.name)) {
+      return true
+    }
+  }
+  return false
+}
+
+function shellEvaluationReading(operands: readonly ShellWord[]): EvaluationReading {
+  let index = 0
+  while (index < operands.length) {
+    const operand = operands[index]
+    assertCondition(operand !== undefined, 'an operand stands at every index below the length')
+    const text = operand.text
+    const isOption = isOptionWord(text) || text.startsWith(SHELL_OPTION_UNSET_PREFIX)
+    if (!isOption) {
+      break
+    }
+    if (!text.startsWith(LONG_OPTION_PREFIX)) {
+      if (text.slice(OPTION_PREFIX.length).includes(SHELL_COMMAND_FLAG)) {
+        return { kind: EvaluationReadingKind.evaluating, words: operands.slice(index + 1) }
+      }
+      if (SHELL_VALUED_FLAGS.includes(text.slice(-1))) {
+        index += 2
+        continue
+      }
+    }
+    index += 1
+  }
+  return { kind: EvaluationReadingKind.evaluating, words: [] }
+}
+
+function isUnassigning(word: ShellWord) {
+  return !ASSIGNMENT_PATTERN.test(word.text)
 }
 
 function joinedText(words: readonly ShellWord[]) {
@@ -393,15 +744,18 @@ function commandStart(words: readonly ShellWord[]): Start {
   while (index < words.length) {
     const word = words[index]
     assertCondition(word !== undefined, 'a word stands at every index below the length')
+    if (ASSIGNMENT_PATTERN.test(word.text)) {
+      index += 1
+      continue
+    }
+    if (testWords.includes(word.text)) {
+      return { kind: StartKind.found, index }
+    }
     const expanded = expandedWordVerdict([word])
     if (expanded.kind === PushVerdictKind.refused) {
       return { kind: StartKind.refused, reason: expanded.reason }
     }
     if (prefixWords.includes(word.text)) {
-      index += 1
-      continue
-    }
-    if (ASSIGNMENT_PATTERN.test(word.text)) {
       index += 1
       continue
     }
@@ -422,7 +776,9 @@ function commandStart(words: readonly ShellWord[]): Start {
       return { kind: StartKind.found, index }
     }
     assertCondition(commandIndex > index, 'a runner moves the reading forward')
-    const skipped = expandedWordVerdict(words.slice(index + 1, commandIndex))
+    const skippedWords = words.slice(index + 1, commandIndex)
+    const skippedOptions = skippedWords.filter(isUnassigning)
+    const skipped = expandedWordVerdict(skippedOptions)
     if (skipped.kind === PushVerdictKind.refused) {
       return { kind: StartKind.refused, reason: skipped.reason }
     }
@@ -572,6 +928,7 @@ const GitCallKind = {
 type GitSubcommand = {
   readonly kind: typeof GitCallKind.subcommand
   readonly globals: readonly string[]
+  readonly globalWords: readonly ShellWord[]
   readonly subcommand: ShellWord
   readonly rest: readonly ShellWord[]
 }
@@ -588,8 +945,8 @@ function gitCall(options: { readonly words: readonly ShellWord[]; readonly index
   assertCondition(word !== undefined, 'a command word stands at the index')
   const name = programName(word.text)
   if (name.startsWith(GIT_DASHED_PREFIX)) {
-    const subcommand: ShellWord = { text: name.slice(GIT_DASHED_PREFIX.length), isLiteral: true }
-    return { kind: GitCallKind.subcommand, globals: [], subcommand, rest: words.slice(options.index + 1) }
+    const subcommand: ShellWord = { text: name.slice(GIT_DASHED_PREFIX.length), isLiteral: true, isOneField: true }
+    return { kind: GitCallKind.subcommand, globals: [], globalWords: [], subcommand, rest: words.slice(options.index + 1) }
   }
   if (name !== GIT_PROGRAM) {
     return { kind: GitCallKind.other }
@@ -598,7 +955,8 @@ function gitCall(options: { readonly words: readonly ShellWord[]; readonly index
   if (reading.kind === OptionReadingKind.refused) {
     return { kind: GitCallKind.refused, reason: reading.reason }
   }
-  const expanded = expandedWordVerdict(words.slice(options.index + 1, reading.end))
+  const globalWords = words.slice(options.index + 1, reading.end)
+  const expanded = globalExpansionVerdict(globalWords)
   if (expanded.kind === PushVerdictKind.refused) {
     return { kind: GitCallKind.refused, reason: expanded.reason }
   }
@@ -606,14 +964,20 @@ function gitCall(options: { readonly words: readonly ShellWord[]; readonly index
   if (subcommand === undefined) {
     return { kind: GitCallKind.bare }
   }
-  return { kind: GitCallKind.subcommand, globals: reading.names, subcommand, rest: words.slice(reading.end + 1) }
+  return {
+    kind: GitCallKind.subcommand,
+    globals: reading.names,
+    globalWords,
+    subcommand,
+    rest: words.slice(reading.end + 1),
+  }
 }
 
-function gitVerdict(call: GitSubcommand) {
-  for (const name of call.globals) {
-    if (configOptions.includes(name)) {
-      return refusal(`\`git ${name}\` sets git configuration, which can change what a push does`)
-    }
+function gitVerdict(options: { readonly call: GitSubcommand; readonly fed: string }) {
+  const call = options.call
+  const configured = configOptionVerdict(call)
+  if (configured.kind === PushVerdictKind.refused) {
+    return configured
   }
   const expanded = expandedWordVerdict([call.subcommand])
   if (expanded.kind === PushVerdictKind.refused) {
@@ -624,12 +988,132 @@ function gitVerdict(call: GitSubcommand) {
     return gitPushVerdict(call.rest)
   }
   if (subcommand === CONFIG_WORD) {
-    return refusal('`git config` sets git configuration, which can change what a push does')
+    return configVerdict(call.rest)
+  }
+  const evaluator = gitEvaluators.get(subcommand)
+  if (evaluator !== undefined) {
+    return evaluatorVerdict({ label: `git ${subcommand}`, evaluator, operands: call.rest, fed: options.fed })
   }
   if (gitBuiltins.has(subcommand)) {
     return clearVerdict()
   }
   return refusal(`\`git ${subcommand}\` is not a git builtin, so what it runs cannot be read`)
+}
+
+function globalExpansionVerdict(words: readonly ShellWord[]) {
+  for (const [index, word] of words.entries()) {
+    if (word.isLiteral) {
+      continue
+    }
+    const previous = words[index - 1]
+    let isPathValue = false
+    if (previous !== undefined) {
+      isPathValue = gitPathOptions.includes(previous.text)
+    }
+    if (!isPathValue) {
+      return expandedWordVerdict([word])
+    }
+    if (!word.isOneField) {
+      return expandedWordVerdict([word])
+    }
+  }
+  return clearVerdict()
+}
+
+function configOptionVerdict(call: GitSubcommand) {
+  let configName = ''
+  for (const name of call.globals) {
+    if (name === CONFIG_ENVIRONMENT_OPTION) {
+      return configOptionRefusal(name)
+    }
+    if (configOptions.includes(name)) {
+      configName = name
+    }
+  }
+  if (configName === '') {
+    return clearVerdict()
+  }
+  const subcommand = call.subcommand.text
+  if (subcommand === PUSH_WORD) {
+    return configOptionRefusal(configName)
+  }
+  if (!call.subcommand.isLiteral) {
+    return configOptionRefusal(configName)
+  }
+  if (!isGitSubcommandKnown(subcommand)) {
+    return configOptionRefusal(configName)
+  }
+  if (isPushNamed(joinedText(call.globalWords))) {
+    return configOptionRefusal(configName)
+  }
+  return clearVerdict()
+}
+
+function configOptionRefusal(name: string) {
+  return refusal(`\`git ${name}\` sets git configuration, which can change what a push does`)
+}
+
+function configVerdict(words: readonly ShellWord[]) {
+  const operands: ShellWord[] = []
+  let index = 0
+  while (index < words.length) {
+    const word = words[index]
+    assertCondition(word !== undefined, 'a word stands at every index below the length')
+    index += 1
+    if (!isOptionWord(word.text)) {
+      operands.push(word)
+      continue
+    }
+    const separatorIndex = word.text.indexOf(VALUE_SEPARATOR)
+    const name = separatorIndex < 0 ? word.text : word.text.slice(0, separatorIndex)
+    if (configWritingOptions.includes(name)) {
+      return refusal(CONFIG_REASON)
+    }
+    if (configReadingOptions.includes(name)) {
+      return clearVerdict()
+    }
+    if (configValuedOptions.includes(name)) {
+      if (separatorIndex < 0) {
+        index += 1
+      }
+    }
+  }
+  return configOperandVerdict(operands)
+}
+
+function configOperandVerdict(operands: readonly ShellWord[]) {
+  const verb = operands[0]
+  if (verb === undefined) {
+    return clearVerdict()
+  }
+  if (!verb.isLiteral) {
+    return refusal(CONFIG_REASON)
+  }
+  if (configReadingVerbs.includes(verb.text)) {
+    return clearVerdict()
+  }
+  if (configWritingVerbs.includes(verb.text)) {
+    return refusal(CONFIG_REASON)
+  }
+  let keyIndex = 0
+  if (verb.text === CONFIG_SET_VERB) {
+    keyIndex = 1
+  }
+  const key = operands[keyIndex]
+  const valueCount = operands.length - keyIndex - 1
+  if (key === undefined) {
+    return clearVerdict()
+  }
+  if (valueCount <= 0) {
+    return clearVerdict()
+  }
+  if (!key.isLiteral) {
+    return refusal(CONFIG_REASON)
+  }
+  if (configIdentityKeys.includes(key.text.toLowerCase())) {
+    return clearVerdict()
+  }
+  return refusal(CONFIG_REASON)
 }
 
 type PushReading = {
@@ -685,7 +1169,11 @@ function pushTargetVerdict(push: PushReading) {
     }
   }
   if (push.refspecs.length === 0) {
-    return refusal('its push names no refspec, so configuration chooses what it sends')
+    const isTargetRewritten = push.isForced || push.isDeleting || push.isPruning
+    if (isTargetRewritten) {
+      return refusal('it forces, deletes, or prunes with no refspec, so configuration chooses the branches it rewrites')
+    }
+    return clearVerdict()
   }
   for (const refspec of push.refspecs) {
     const verdict = refspecVerdict({ refspec, push })
