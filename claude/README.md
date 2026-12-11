@@ -4,6 +4,7 @@ My global [Claude Code](https://claude.com/claude-code) configuration, which thi
 
 ## What's here
 
+- `AGENTS.md` — the rule a session writing a layer's guide text follows
 - `base/` — the base layer (see below)
 - `bin/compose` — composes Claude Code's configuration from an ordered list of layers
 - `bin/compose-home` — the hook entry point: composes `~/.claude` from `base/` and, when present, `overlay/`
