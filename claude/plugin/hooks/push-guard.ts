@@ -2,142 +2,171 @@ import { assertCondition, unreachable } from './assert'
 import type { ShellSegment, ShellWord } from './shell-words'
 import { ShellReadingKind, shellReading } from './shell-words'
 
-const WRAPPER_DEPTH_MAX = 8
 const PUSH_WORD = 'push'
+const CONFIG_WORD = 'config'
+const GIT_PROGRAM = 'git'
+const NIX_PROGRAM = 'nix'
+const GIT_DASHED_PREFIX = 'git-'
+const GIT_ENVIRONMENT_PREFIX = 'GIT_'
 const GIT_WORD_PATTERN = /\bgit\b/
-const ASSIGNMENT_PATTERN = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/
+const QUOTING_PATTERN = /['"\\]/g
+const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/
 const WHITESPACE_PATTERN = /\s+/
 const PATH_SEPARATOR = '/'
 const OPTION_PREFIX = '-'
 const LONG_OPTION_PREFIX = '--'
 const OPTION_END = '--'
 const VALUE_SEPARATOR = '='
-const IMPLIED_CONFIG_VALUE = 'true'
-const ALIAS_SECTION = 'alias.'
-const PUSH_SECTION = 'push.'
-const REMOTE_SECTION = 'remote.'
-const MIRROR_VARIABLE = '.mirror'
-const PUSH_VARIABLE = '.push'
-const CONFIG_ENVIRONMENT_PREFIX = 'GIT_CONFIG'
-const ALIAS_SHELL_PREFIX = '!'
 const PATTERN_CHARACTER = '*'
 const FORCE_PREFIX = '+'
 const REFSPEC_SEPARATOR = ':'
-const EXPANSION_CHARACTERS = '$`{*?['
-const SHORT_FORCE_FLAG = 'f'
-const SHORT_DELETE_FLAG = 'd'
-const SHORT_VALUE_FLAG = 'o'
-const SHELL_COMMAND_FLAG = 'c'
-const SHELL_STANDARD_INPUT_FLAG = 's'
-const SHELL_VALUE_FLAGS = 'oO'
-const SSH_VALUE_FLAGS = 'BbcDEeFIiJLlmOoPpQRSWw'
+const MIRROR_OPTION = '--mirror'
+const PRUNE_OPTION = '--prune'
+const GIT_BUILTINS = `
+add am annotate apply archive backfill bisect blame branch bugreport bundle cat-file check-attr check-ignore
+check-mailmap check-ref-format checkout checkout--worker checkout-index cherry cherry-pick clean clone column commit
+commit-graph commit-tree config count-objects credential credential-cache credential-cache--daemon credential-store
+describe diagnose diff diff-files diff-index diff-pairs diff-tree difftool fast-export fast-import fetch fetch-pack
+fmt-merge-msg for-each-ref format-patch fsck fsck-objects fsmonitor--daemon gc get-tar-commit-id grep hash-object help
+history index-pack init init-db interpret-trailers last-modified log ls-files ls-remote ls-tree mailinfo mailsplit
+maintenance merge merge-base merge-file merge-index merge-ours merge-recursive merge-recursive-ours
+merge-recursive-theirs merge-subtree merge-tree mktag mktree multi-pack-index mv name-rev notes pack-objects
+pack-redundant pack-refs patch-id pickaxe prune prune-packed pull range-diff read-tree rebase receive-pack reflog refs
+remote repack replace replay repo rerere reset restore rev-list rev-parse revert rm shortlog show show-branch
+show-index show-ref sparse-checkout stage stash status stripspace switch symbolic-ref tag unpack-file unpack-objects
+update-index update-ref update-server-info upload-archive upload-archive--writer upload-pack var verify-commit
+verify-pack verify-tag version whatchanged worktree write-tree
+`
 
+const gitBuiltins: ReadonlySet<string> = new Set(GIT_BUILTINS.trim().split(WHITESPACE_PATTERN))
 const protectedBranches: readonly string[] = ['main', 'master']
 const branchPrefixes: readonly string[] = ['refs/heads/', 'heads/']
 const currentBranchNames: readonly string[] = ['HEAD', '@']
 const prefixWords: readonly string[] = ['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until']
-const shellPrograms: readonly string[] = ['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']
-const shellLongOptionsWithValue: readonly string[] = ['--rcfile', '--init-file']
+const interpreters: readonly string[] = [
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'fish',
+  'eval',
+  'exec',
+  'source',
+  '.',
+  'ssh',
+  'sudo',
+  'doas',
+  'xargs',
+  'find',
+  'watch',
+  'parallel',
+]
 const nixShellVerbs: readonly string[] = ['develop', 'shell']
 const nixCommandOptions: readonly string[] = ['--command', '-c']
 const configOptions: readonly string[] = ['-c', '--config-env']
-const gitOptionsWithValue: readonly string[] = [
-  '-C',
-  '-c',
-  '--git-dir',
-  '--work-tree',
-  '--namespace',
-  '--super-prefix',
-  '--config-env',
-  '--attr-source',
-]
-const pushOptionsWithValue: readonly string[] = ['repo', 'receive-pack', 'exec', 'push-option', 'recurse-submodules']
-const forcingLongOptions: readonly string[] = ['force', 'force-with-lease', 'mirror', 'delete']
-const pushLongOptions: readonly string[] = [
-  'all',
-  'atomic',
-  'branches',
-  'delete',
-  'dry-run',
-  'exec',
-  'follow-tags',
-  'force',
-  'force-if-includes',
-  'force-with-lease',
-  'ipv4',
-  'ipv6',
-  'mirror',
-  'no-force-with-lease',
-  'no-verify',
-  'porcelain',
-  'progress',
-  'prune',
-  'push-option',
-  'quiet',
-  'receive-pack',
-  'recurse-submodules',
-  'repo',
-  'set-upstream',
-  'signed',
-  'tags',
-  'thin',
-  'verbose',
-  'verify',
-]
+const forcingOptions: readonly string[] = ['-f', '--force', '--force-with-lease']
+const deletingOptions: readonly string[] = ['-d', '--delete']
+const everyBranchOptions: readonly string[] = ['--all', '--branches']
 
 type OptionGrammar = {
-  readonly shortValueFlags: string
-  readonly longValueOptions: readonly string[]
-  readonly shortCommandFlag: string
-  readonly longCommandOption: string
+  readonly flags: readonly string[]
+  readonly valued: readonly string[]
+  readonly isInterleaved: boolean
   readonly isAssigning: boolean
 }
 
 type Runner = { readonly grammar: OptionGrammar; readonly operandCount: number }
 
-const plainGrammar: OptionGrammar = {
-  shortValueFlags: '',
-  longValueOptions: [],
-  shortCommandFlag: '',
-  longCommandOption: '',
-  isAssigning: false,
-}
-const sshGrammar: OptionGrammar = { ...plainGrammar, shortValueFlags: SSH_VALUE_FLAGS }
+const runnerGrammar: OptionGrammar = { flags: [], valued: [], isInterleaved: false, isAssigning: false }
 const runners: ReadonlyMap<string, Runner> = new Map([
-  ['command', { grammar: plainGrammar, operandCount: 0 }],
-  ['nohup', { grammar: plainGrammar, operandCount: 0 }],
-  ['exec', { grammar: { ...plainGrammar, shortValueFlags: 'a' }, operandCount: 0 }],
-  ['nice', { grammar: { ...plainGrammar, shortValueFlags: 'n', longValueOptions: ['adjustment'] }, operandCount: 0 }],
-  ['time', { grammar: { ...plainGrammar, shortValueFlags: 'fo', longValueOptions: ['format', 'output'] }, operandCount: 0 }],
+  ['nohup', { grammar: runnerGrammar, operandCount: 0 }],
+  ['command', { grammar: { ...runnerGrammar, flags: ['-p', '-v', '-V'] }, operandCount: 0 }],
+  ['nice', { grammar: { ...runnerGrammar, valued: ['-n', '--adjustment'] }, operandCount: 0 }],
   [
     'timeout',
-    { grammar: { ...plainGrammar, shortValueFlags: 'ks', longValueOptions: ['kill-after', 'signal'] }, operandCount: 1 },
-  ],
-  [
-    'stdbuf',
-    { grammar: { ...plainGrammar, shortValueFlags: 'ioe', longValueOptions: ['input', 'output', 'error'] }, operandCount: 0 },
-  ],
-  [
-    'ionice',
     {
-      grammar: { ...plainGrammar, shortValueFlags: 'cnpPu', longValueOptions: ['class', 'classdata', 'pid', 'pgid', 'uid'] },
-      operandCount: 0,
+      grammar: {
+        ...runnerGrammar,
+        flags: ['-v', '--verbose', '--foreground', '--preserve-status'],
+        valued: ['-s', '--signal', '-k', '--kill-after'],
+      },
+      operandCount: 1,
     },
   ],
   [
     'env',
     {
       grammar: {
-        shortValueFlags: 'uC',
-        longValueOptions: ['unset', 'chdir'],
-        shortCommandFlag: 'S',
-        longCommandOption: 'split-string',
+        ...runnerGrammar,
+        flags: ['-i', '--ignore-environment'],
+        valued: ['-u', '--unset', '-C', '--chdir'],
         isAssigning: true,
       },
       operandCount: 0,
     },
   ],
 ])
+const gitGlobalGrammar: OptionGrammar = {
+  flags: [
+    '-p',
+    '-P',
+    '--paginate',
+    '--no-pager',
+    '--bare',
+    '--no-optional-locks',
+    '--no-replace-objects',
+    '--no-advice',
+    '--literal-pathspecs',
+    '--glob-pathspecs',
+    '--noglob-pathspecs',
+    '--icase-pathspecs',
+  ],
+  valued: ['-C', '--git-dir', '--work-tree', '--attr-source', ...configOptions],
+  isInterleaved: false,
+  isAssigning: false,
+}
+const pushGrammar: OptionGrammar = {
+  flags: [
+    ...forcingOptions,
+    ...deletingOptions,
+    ...everyBranchOptions,
+    MIRROR_OPTION,
+    PRUNE_OPTION,
+    '--no-force-with-lease',
+    '--force-if-includes',
+    '--no-force-if-includes',
+    '-u',
+    '--set-upstream',
+    '-n',
+    '--dry-run',
+    '-v',
+    '--verbose',
+    '-q',
+    '--quiet',
+    '--porcelain',
+    '--progress',
+    '--no-progress',
+    '--verify',
+    '--no-verify',
+    '--tags',
+    '--follow-tags',
+    '--no-follow-tags',
+    '--atomic',
+    '--no-atomic',
+    '--signed',
+    '--no-signed',
+    '--thin',
+    '--no-thin',
+    '-4',
+    '--ipv4',
+    '-6',
+    '--ipv6',
+  ],
+  valued: ['-o', '--push-option', '--recurse-submodules'],
+  isInterleaved: true,
+  isAssigning: false,
+}
 
 export const PushVerdictKind = {
   clear: 'clear',
@@ -162,9 +191,34 @@ export type GuardFailureVerdictKind = (typeof GuardFailureVerdictKind)[keyof typ
 
 export type GuardFailureVerdict = { readonly kind: GuardFailureVerdictKind }
 
-/** Judges whether a Bash command holds a `git push` that would force-update or delete `main` or `master`. */
-export function pushVerdict(command: string) {
-  return commandVerdict({ command, depth: 0 })
+/**
+ * Judges a Bash command: one that cannot push is clear, and one that can is clear only where every push in it
+ * is read in literal words and neither force-updates nor deletes `main` or `master`.
+ */
+export function pushVerdict(command: string): PushVerdict {
+  const reading = shellReading(command)
+  if (reading.kind === ShellReadingKind.unreadable) {
+    if (isPushPossible(command)) {
+      return refusal(`it may push, and ${reading.reason}`)
+    }
+    return clearVerdict()
+  }
+  if (!isPushNamed(command)) {
+    if (!reading.segments.some(isPushReachable)) {
+      return clearVerdict()
+    }
+  }
+  if (command.includes(GIT_ENVIRONMENT_PREFIX)) {
+    return refusal(`it names a \`${GIT_ENVIRONMENT_PREFIX}\` environment variable, which can change what a push does`)
+  }
+  for (const segment of reading.segments) {
+    assertCondition(segment.words.length > 0, 'a segment holds a word')
+    const verdict = segmentVerdict(segment)
+    if (verdict.kind === PushVerdictKind.refused) {
+      return verdict
+    }
+  }
+  return clearVerdict()
 }
 
 /** Judges whether a Bash command the guard failed to judge runs: only one that cannot push does. */
@@ -180,10 +234,15 @@ export function guardFailureVerdict(command: unknown) {
 }
 
 function isPushPossible(command: string) {
-  if (command.includes(PUSH_WORD)) {
+  if (isPushNamed(command)) {
     return true
   }
   return GIT_WORD_PATTERN.test(command)
+}
+
+function isPushNamed(text: string) {
+  const unquoted = text.replace(QUOTING_PATTERN, '')
+  return unquoted.includes(PUSH_WORD)
 }
 
 function clearVerdict() {
@@ -197,181 +256,99 @@ function refusal(reason: string) {
   return refused
 }
 
-function isWithinWrapperDepth(depth: number) {
-  assertCondition(Number.isSafeInteger(depth), 'a wrapper depth is an integer')
-  assertCondition(depth >= 0, 'a wrapper depth is not negative')
-  assertCondition(depth <= WRAPPER_DEPTH_MAX + 1, 'a reading enters at most one level past the wrapper bound')
-  return depth <= WRAPPER_DEPTH_MAX
-}
-
-function commandVerdict(options: { readonly command: string; readonly depth: number }): PushVerdict {
-  if (!isWithinWrapperDepth(options.depth)) {
-    return refusal(`shell wrappers in it nest deeper than ${WRAPPER_DEPTH_MAX}`)
-  }
-  const reading = shellReading(options.command)
-  if (reading.kind === ShellReadingKind.unreadable) {
-    if (isPushPossible(options.command)) {
-      return refusal(`it may push, and ${reading.reason}`)
-    }
-    return clearVerdict()
-  }
-  for (const segment of reading.segments) {
-    assertCondition(segment.words.length > 0, 'a segment holds a word')
-    const verdict = segmentVerdict({ segment, depth: options.depth })
-    if (verdict.kind === PushVerdictKind.refused) {
-      return verdict
+function expandedWordVerdict(words: readonly ShellWord[]) {
+  for (const word of words) {
+    if (!word.isLiteral) {
+      return refusal(`its word \`${word.text}\` is expanded by the shell, so what it runs cannot be read`)
     }
   }
   return clearVerdict()
 }
 
-const ProgramKind = {
-  assignment: 'assignment',
-  prefix: 'prefix',
-  runner: 'runner',
-  nix: 'nix',
-  git: 'git',
-  shell: 'shell',
-  evaluation: 'evaluation',
-  remoteShell: 'remoteShell',
-  other: 'other',
-} as const
-type ProgramKind = (typeof ProgramKind)[keyof typeof ProgramKind]
-
-type ProgramPayloads = {
-  [ProgramKind.assignment]: { readonly name: string }
-  [ProgramKind.prefix]: Record<never, never>
-  [ProgramKind.runner]: { readonly runner: Runner }
-  [ProgramKind.nix]: Record<never, never>
-  [ProgramKind.git]: Record<never, never>
-  [ProgramKind.shell]: Record<never, never>
-  [ProgramKind.evaluation]: Record<never, never>
-  [ProgramKind.remoteShell]: Record<never, never>
-  [ProgramKind.other]: Record<never, never>
+function indirectionRefusal(name: string) {
+  return refusal(`\`${name}\` runs commands this guard does not read`)
 }
 
-type ProgramMember<K extends ProgramKind> = { readonly kind: K } & ProgramPayloads[K]
-type Program = { [K in ProgramKind]: ProgramMember<K> }[ProgramKind]
-type WrappingProgram = ProgramMember<typeof ProgramKind.runner> | ProgramMember<typeof ProgramKind.nix>
-
-function programOf(word: ShellWord) {
-  const assignment = ASSIGNMENT_PATTERN.exec(word.text)
-  if (assignment !== null) {
-    const name = assignment[1]
-    assertCondition(name !== undefined, 'an assignment names its variable')
-    const assigning: Program = { kind: ProgramKind.assignment, name }
-    return assigning
+function isPushReachable(segment: ShellSegment) {
+  const start = commandStart(segment.words)
+  switch (start.kind) {
+    case StartKind.none:
+      return false
+    case StartKind.refused:
+      return true
+    case StartKind.found:
+      break
+    default:
+      start satisfies never
+      return unreachable(start)
   }
-  if (prefixWords.includes(word.text)) {
-    const prefix: Program = { kind: ProgramKind.prefix }
-    return prefix
-  }
-  if (!word.isLiteral) {
-    const expanded: Program = { kind: ProgramKind.git }
-    return expanded
-  }
-  const name = programName(word.text)
-  const runner = runners.get(name)
-  if (runner !== undefined) {
-    const running: Program = { kind: ProgramKind.runner, runner }
-    return running
-  }
-  if (shellPrograms.includes(name)) {
-    const shell: Program = { kind: ProgramKind.shell }
-    return shell
-  }
-  switch (name) {
-    case 'git': {
-      const git: Program = { kind: ProgramKind.git }
-      return git
-    }
-    case 'nix': {
-      const nix: Program = { kind: ProgramKind.nix }
-      return nix
-    }
-    case 'eval': {
-      const evaluation: Program = { kind: ProgramKind.evaluation }
-      return evaluation
-    }
-    case 'ssh': {
-      const remoteShell: Program = { kind: ProgramKind.remoteShell }
-      return remoteShell
-    }
-    default: {
-      const other: Program = { kind: ProgramKind.other }
-      return other
-    }
-  }
-}
-
-function programName(text: string) {
-  const separatorIndex = text.lastIndexOf(PATH_SEPARATOR)
-  return text.slice(separatorIndex + 1)
-}
-
-function segmentVerdict(options: { readonly segment: ShellSegment; readonly depth: number }): PushVerdict {
-  const words = options.segment.words
-  const environmentNames: string[] = []
-  let index = 0
-  while (index < words.length) {
-    const word = words[index]
-    assertCondition(word !== undefined, 'a word stands at every index below the length')
-    const program = programOf(word)
-    const rest = words.slice(index + 1)
-    switch (program.kind) {
-      case ProgramKind.assignment:
-        environmentNames.push(program.name)
-        index += 1
-        break
-      case ProgramKind.prefix:
-        index += 1
-        break
-      case ProgramKind.runner:
-      case ProgramKind.nix: {
-        const outcome = wrappedCommand({ words, index, program })
-        switch (outcome.kind) {
-          case WrappedKind.command:
-            assertCondition(outcome.index > index, 'a runner moves the reading forward')
-            collectAssignments({ words: words.slice(index + 1, outcome.index), names: environmentNames })
-            index = outcome.index
-            break
-          case WrappedKind.text:
-            return commandVerdict({ command: outcome.text, depth: options.depth + 1 })
-          case WrappedKind.none:
-            return clearVerdict()
-          default:
-            outcome satisfies never
-            return unreachable(outcome)
-        }
-        break
+  const call = gitCall({ words: segment.words, index: start.index })
+  switch (call.kind) {
+    case GitCallKind.other:
+    case GitCallKind.bare:
+      return false
+    case GitCallKind.refused:
+      return true
+    case GitCallKind.subcommand:
+      if (!call.subcommand.isLiteral) {
+        return true
       }
-      case ProgramKind.git:
-        return gitVerdict({ words: rest, settings: environmentSettings(environmentNames), depth: options.depth })
-      case ProgramKind.shell:
-        return shellVerdict({ segment: options.segment, words: rest, depth: options.depth })
-      case ProgramKind.evaluation:
-        return commandVerdict({ command: joinedText(rest), depth: options.depth + 1 })
-      case ProgramKind.remoteShell:
-        return remoteShellVerdict({ words: rest, depth: options.depth })
-      case ProgramKind.other:
-        return hiddenPushVerdict(words.slice(index))
-      default:
-        program satisfies never
-        return unreachable(program)
-    }
+      return !gitBuiltins.has(call.subcommand.text)
+    default:
+      call satisfies never
+      return unreachable(call)
   }
-  return clearVerdict()
 }
 
-function collectAssignments(options: { readonly words: readonly ShellWord[]; readonly names: string[] }) {
-  for (const word of options.words) {
-    const assignment = ASSIGNMENT_PATTERN.exec(word.text)
-    if (assignment !== null) {
-      const name = assignment[1]
-      assertCondition(name !== undefined, 'an assignment names its variable')
-      options.names.push(name)
-    }
+function segmentVerdict(segment: ShellSegment): PushVerdict {
+  const words = segment.words
+  const start = commandStart(words)
+  switch (start.kind) {
+    case StartKind.none:
+      return clearVerdict()
+    case StartKind.refused:
+      return refusal(start.reason)
+    case StartKind.found:
+      break
+    default:
+      start satisfies never
+      return unreachable(start)
   }
+  const word = words[start.index]
+  assertCondition(word !== undefined, 'a command word stands where the reading found it')
+  assertCondition(word.isLiteral, 'a found command word is literal')
+  const name = programName(word.text)
+  if (interpreters.includes(name)) {
+    return indirectionRefusal(name)
+  }
+  if (isPushNamed(fedText(segment))) {
+    return refusal(`\`${name}\` is fed text naming push`)
+  }
+  const call = gitCall({ words, index: start.index })
+  switch (call.kind) {
+    case GitCallKind.other:
+      return hiddenGitVerdict({ name, words: words.slice(start.index + 1) })
+    case GitCallKind.bare:
+      return clearVerdict()
+    case GitCallKind.refused:
+      return refusal(call.reason)
+    case GitCallKind.subcommand:
+      return gitVerdict(call)
+    default:
+      call satisfies never
+      return unreachable(call)
+  }
+}
+
+function fedText(segment: ShellSegment) {
+  const texts: string[] = []
+  for (const input of segment.inputs) {
+    texts.push(input)
+  }
+  for (const source of segment.pipeSources) {
+    texts.push(joinedText(source.words))
+  }
+  return texts.join('\n')
 }
 
 function joinedText(words: readonly ShellWord[]) {
@@ -383,62 +360,78 @@ function wordText(word: ShellWord) {
   return word.text
 }
 
-const WrappedKind = {
-  command: 'command',
-  text: 'text',
+function programName(text: string) {
+  const separatorIndex = text.lastIndexOf(PATH_SEPARATOR)
+  return text.slice(separatorIndex + 1)
+}
+
+function hiddenGitVerdict(options: { readonly name: string; readonly words: readonly ShellWord[] }) {
+  for (const word of options.words) {
+    if (word.isLiteral) {
+      const name = programName(word.text)
+      if (name === GIT_PROGRAM || name.startsWith(GIT_DASHED_PREFIX)) {
+        return indirectionRefusal(options.name)
+      }
+    }
+  }
+  return clearVerdict()
+}
+
+const StartKind = {
+  found: 'found',
   none: 'none',
+  refused: 'refused',
 } as const
-type WrappedKind = (typeof WrappedKind)[keyof typeof WrappedKind]
 
-type WrappedPayloads = {
-  [WrappedKind.command]: { readonly index: number }
-  [WrappedKind.text]: { readonly text: string }
-  [WrappedKind.none]: Record<never, never>
+type Start =
+  | { readonly kind: typeof StartKind.found; readonly index: number }
+  | { readonly kind: typeof StartKind.none }
+  | { readonly kind: typeof StartKind.refused; readonly reason: string }
+
+function commandStart(words: readonly ShellWord[]): Start {
+  let index = 0
+  while (index < words.length) {
+    const word = words[index]
+    assertCondition(word !== undefined, 'a word stands at every index below the length')
+    const expanded = expandedWordVerdict([word])
+    if (expanded.kind === PushVerdictKind.refused) {
+      return { kind: StartKind.refused, reason: expanded.reason }
+    }
+    if (prefixWords.includes(word.text)) {
+      index += 1
+      continue
+    }
+    if (ASSIGNMENT_PATTERN.test(word.text)) {
+      index += 1
+      continue
+    }
+    const name = programName(word.text)
+    let commandIndex = index
+    const runner = runners.get(name)
+    if (runner !== undefined) {
+      const reading = optionReading({ words, start: index + 1, grammar: runner.grammar, owner: name })
+      if (reading.kind === OptionReadingKind.refused) {
+        return { kind: StartKind.refused, reason: reading.reason }
+      }
+      commandIndex = reading.end + runner.operandCount
+    }
+    if (name === NIX_PROGRAM) {
+      commandIndex = nixCommandIndex({ words, index })
+    }
+    if (commandIndex === index) {
+      return { kind: StartKind.found, index }
+    }
+    assertCondition(commandIndex > index, 'a runner moves the reading forward')
+    const skipped = expandedWordVerdict(words.slice(index + 1, commandIndex))
+    if (skipped.kind === PushVerdictKind.refused) {
+      return { kind: StartKind.refused, reason: skipped.reason }
+    }
+    index = commandIndex
+  }
+  return { kind: StartKind.none }
 }
 
-type Wrapped = { [K in WrappedKind]: { readonly kind: K } & WrappedPayloads[K] }[WrappedKind]
-
-function wrappedNone() {
-  const none: Wrapped = { kind: WrappedKind.none }
-  return none
-}
-
-function wrappedCommand(options: {
-  readonly words: readonly ShellWord[]
-  readonly index: number
-  readonly program: WrappingProgram
-}) {
-  switch (options.program.kind) {
-    case ProgramKind.runner:
-      return runnerCommand({ words: options.words, index: options.index, runner: options.program.runner })
-    case ProgramKind.nix:
-      return nixCommand({ words: options.words, index: options.index })
-    default:
-      options.program satisfies never
-      return unreachable(options.program)
-  }
-}
-
-function runnerCommand(options: { readonly words: readonly ShellWord[]; readonly index: number; readonly runner: Runner }) {
-  const scan = optionScan({ words: options.words, index: options.index + 1, grammar: options.runner.grammar })
-  if (scan.kind === OptionScanKind.truncated) {
-    return wrappedNone()
-  }
-  const commandIndex = scan.index + options.runner.operandCount
-  if (scan.commandStrings.length > 0) {
-    const rest = joinedText(options.words.slice(commandIndex))
-    const texts = [...scan.commandStrings, rest]
-    const text: Wrapped = { kind: WrappedKind.text, text: texts.join(' ') }
-    return text
-  }
-  if (commandIndex < options.words.length) {
-    const command: Wrapped = { kind: WrappedKind.command, index: commandIndex }
-    return command
-  }
-  return wrappedNone()
-}
-
-function nixCommand(options: { readonly words: readonly ShellWord[]; readonly index: number }) {
+function nixCommandIndex(options: { readonly words: readonly ShellWord[]; readonly index: number }) {
   let isShellVerbSeen = false
   for (let position = options.index + 1; position < options.words.length; position += 1) {
     const word = options.words[position]
@@ -449,29 +442,26 @@ function nixCommand(options: { readonly words: readonly ShellWord[]; readonly in
     }
     if (isShellVerbSeen) {
       if (nixCommandOptions.includes(word.text)) {
-        if (position + 1 < options.words.length) {
-          const command: Wrapped = { kind: WrappedKind.command, index: position + 1 }
-          return command
-        }
-        return wrappedNone()
+        return position + 1
       }
     }
   }
-  return wrappedNone()
+  return options.index
 }
 
-const OptionScanKind = {
-  scanned: 'scanned',
-  truncated: 'truncated',
+const OptionReadingKind = {
+  read: 'read',
+  refused: 'refused',
 } as const
-type OptionScanKind = (typeof OptionScanKind)[keyof typeof OptionScanKind]
 
-type OptionScanPayloads = {
-  [OptionScanKind.scanned]: { readonly index: number; readonly commandStrings: readonly string[] }
-  [OptionScanKind.truncated]: Record<never, never>
-}
-
-type OptionScan = { [K in OptionScanKind]: { readonly kind: K } & OptionScanPayloads[K] }[OptionScanKind]
+type OptionReading =
+  | {
+      readonly kind: typeof OptionReadingKind.read
+      readonly names: readonly string[]
+      readonly operands: readonly ShellWord[]
+      readonly end: number
+    }
+  | { readonly kind: typeof OptionReadingKind.refused; readonly reason: string }
 
 function isOptionWord(text: string) {
   if (!text.startsWith(OPTION_PREFIX)) {
@@ -480,500 +470,166 @@ function isOptionWord(text: string) {
   return text.length > OPTION_PREFIX.length
 }
 
-function optionScan(options: { readonly words: readonly ShellWord[]; readonly index: number; readonly grammar: OptionGrammar }) {
+function optionReading(options: {
+  readonly words: readonly ShellWord[]
+  readonly start: number
+  readonly grammar: OptionGrammar
+  readonly owner: string
+}): OptionReading {
   const words = options.words
   const grammar = options.grammar
-  const commandStrings: string[] = []
-  const truncated: OptionScan = { kind: OptionScanKind.truncated }
-  let index = options.index
+  const names: string[] = []
+  const operands: ShellWord[] = []
+  let isOptionEnded = false
+  let index = options.start
   while (index < words.length) {
     const word = words[index]
     assertCondition(word !== undefined, 'a word stands at every index below the length')
-    const text = word.text
-    if (text === OPTION_END) {
-      index += 1
-      break
-    }
-    if (grammar.isAssigning) {
-      if (ASSIGNMENT_PATTERN.test(text)) {
-        index += 1
-        continue
+    if (isOptionEnded || !isOptionWord(word.text)) {
+      if (grammar.isAssigning) {
+        if (ASSIGNMENT_PATTERN.test(word.text)) {
+          index += 1
+          continue
+        }
       }
-    }
-    if (!isOptionWord(text)) {
-      break
+      if (!grammar.isInterleaved) {
+        break
+      }
+      operands.push(word)
+      index += 1
+      continue
     }
     index += 1
-    const option = optionValue({ text, grammar })
-    if (option.kind === OptionValueKind.next) {
-      const value = words[index]
-      if (value === undefined) {
-        return truncated
+    if (word.text === OPTION_END) {
+      if (!grammar.isInterleaved) {
+        break
       }
-      index += 1
-      if (option.isCommand) {
-        commandStrings.push(value.text)
-      }
+      isOptionEnded = true
+      continue
     }
-    if (option.kind === OptionValueKind.attached) {
-      if (option.isCommand) {
-        commandStrings.push(option.value)
-      }
+    const parsed = parsedOption({ text: word.text, grammar })
+    if (parsed.kind === ParsedOptionKind.unknown) {
+      return { kind: OptionReadingKind.refused, reason: `\`${options.owner} ${parsed.name}\` is an option this guard does not read` }
+    }
+    for (const name of parsed.names) {
+      names.push(name)
+    }
+    if (parsed.isValueNext) {
+      index += 1
     }
   }
-  const scanned: OptionScan = { kind: OptionScanKind.scanned, index, commandStrings }
-  return scanned
+  return { kind: OptionReadingKind.read, names, operands, end: Math.min(index, words.length) }
 }
 
-const OptionValueKind = {
-  none: 'none',
-  attached: 'attached',
-  next: 'next',
+const ParsedOptionKind = {
+  known: 'known',
+  unknown: 'unknown',
 } as const
-type OptionValueKind = (typeof OptionValueKind)[keyof typeof OptionValueKind]
 
-type OptionValuePayloads = {
-  [OptionValueKind.none]: Record<never, never>
-  [OptionValueKind.attached]: { readonly value: string; readonly isCommand: boolean }
-  [OptionValueKind.next]: { readonly isCommand: boolean }
-}
+type ParsedOption =
+  | { readonly kind: typeof ParsedOptionKind.known; readonly names: readonly string[]; readonly isValueNext: boolean }
+  | { readonly kind: typeof ParsedOptionKind.unknown; readonly name: string }
 
-type OptionValue = { [K in OptionValueKind]: { readonly kind: K } & OptionValuePayloads[K] }[OptionValueKind]
-
-function optionValue(options: { readonly text: string; readonly grammar: OptionGrammar }) {
+function parsedOption(options: { readonly text: string; readonly grammar: OptionGrammar }): ParsedOption {
   const text = options.text
   const grammar = options.grammar
   if (text.startsWith(LONG_OPTION_PREFIX)) {
-    const name = longOptionName(text)
-    const isCommand = name === grammar.longCommandOption
     const separatorIndex = text.indexOf(VALUE_SEPARATOR)
+    let name = text
     if (separatorIndex >= 0) {
-      const attached: OptionValue = { kind: OptionValueKind.attached, value: text.slice(separatorIndex + 1), isCommand }
-      return attached
+      name = text.slice(0, separatorIndex)
     }
-    if (grammar.longValueOptions.includes(name) || isCommand) {
-      const next: OptionValue = { kind: OptionValueKind.next, isCommand }
-      return next
+    if (grammar.valued.includes(name)) {
+      return { kind: ParsedOptionKind.known, names: [name], isValueNext: separatorIndex < 0 }
     }
-    const none: OptionValue = { kind: OptionValueKind.none }
-    return none
+    if (grammar.flags.includes(name)) {
+      return { kind: ParsedOptionKind.known, names: [name], isValueNext: false }
+    }
+    return { kind: ParsedOptionKind.unknown, name }
   }
-  const flags = text.slice(OPTION_PREFIX.length)
-  for (const [flagIndex, flag] of Array.from(flags).entries()) {
-    const isCommand = flag === grammar.shortCommandFlag
-    if (grammar.shortValueFlags.includes(flag) || isCommand) {
-      const value = flags.slice(flagIndex + 1)
-      if (value === '') {
-        const next: OptionValue = { kind: OptionValueKind.next, isCommand }
-        return next
-      }
-      const attached: OptionValue = { kind: OptionValueKind.attached, value, isCommand }
-      return attached
+  const flags = Array.from(text.slice(OPTION_PREFIX.length))
+  const names: string[] = []
+  for (const [flagIndex, flag] of flags.entries()) {
+    const name = `${OPTION_PREFIX}${flag}`
+    names.push(name)
+    if (grammar.valued.includes(name)) {
+      return { kind: ParsedOptionKind.known, names, isValueNext: flagIndex === flags.length - 1 }
+    }
+    if (!grammar.flags.includes(name)) {
+      return { kind: ParsedOptionKind.unknown, name }
     }
   }
-  const none: OptionValue = { kind: OptionValueKind.none }
-  return none
+  return { kind: ParsedOptionKind.known, names, isValueNext: false }
 }
 
-function shellVerdict(options: {
-  readonly segment: ShellSegment
-  readonly words: readonly ShellWord[]
-  readonly depth: number
-}): PushVerdict {
-  const words = options.words
-  let isCommandString = false
-  let isStandardInput = false
-  let index = 0
-  while (index < words.length) {
-    const word = words[index]
-    assertCondition(word !== undefined, 'a word stands at every index below the length')
-    const text = word.text
-    if (text === OPTION_END) {
-      index += 1
-      break
-    }
-    if (text.startsWith(LONG_OPTION_PREFIX)) {
-      index += 1
-      if (shellLongOptionsWithValue.includes(text)) {
-        index += 1
-      }
-      continue
-    }
-    if (!isShellOptionWord(text)) {
-      break
-    }
-    index += 1
-    for (const flag of text.slice(1)) {
-      if (flag === SHELL_COMMAND_FLAG) {
-        isCommandString = true
-      }
-      if (flag === SHELL_STANDARD_INPUT_FLAG) {
-        isStandardInput = true
-      }
-      if (SHELL_VALUE_FLAGS.includes(flag)) {
-        index += 1
-      }
-    }
-  }
-  const operand = words[index]
-  if (isCommandString) {
-    if (operand === undefined) {
-      return clearVerdict()
-    }
-    return commandVerdict({ command: operand.text, depth: options.depth + 1 })
-  }
-  if (operand !== undefined) {
-    if (!isStandardInput) {
-      return clearVerdict()
-    }
-  }
-  return inputsVerdict({ texts: shellInputs(options.segment), depth: options.depth })
-}
-
-function isShellOptionWord(text: string) {
-  if (text.length < 2) {
-    return false
-  }
-  if (text.startsWith(OPTION_PREFIX)) {
-    return true
-  }
-  return text.startsWith(FORCE_PREFIX)
-}
-
-function shellInputs(segment: ShellSegment) {
-  const texts: string[] = []
-  for (const input of segment.inputs) {
-    texts.push(input)
-  }
-  for (const source of segment.pipeSources) {
-    const sourceArguments = source.words.slice(1)
-    texts.push(joinedText(sourceArguments))
-    for (const input of source.inputs) {
-      texts.push(input)
-    }
-  }
-  return texts
-}
-
-function inputsVerdict(options: { readonly texts: readonly string[]; readonly depth: number }): PushVerdict {
-  for (const text of options.texts) {
-    const verdict = commandVerdict({ command: text, depth: options.depth + 1 })
-    if (verdict.kind === PushVerdictKind.refused) {
-      return verdict
-    }
-  }
-  return clearVerdict()
-}
-
-function remoteShellVerdict(options: { readonly words: readonly ShellWord[]; readonly depth: number }): PushVerdict {
-  const scan = optionScan({ words: options.words, index: 0, grammar: sshGrammar })
-  if (scan.kind === OptionScanKind.truncated) {
-    return clearVerdict()
-  }
-  const remoteWords = options.words.slice(scan.index + 1)
-  if (remoteWords.length === 0) {
-    return clearVerdict()
-  }
-  return commandVerdict({ command: joinedText(remoteWords), depth: options.depth + 1 })
-}
-
-function hiddenPushVerdict(words: readonly ShellWord[]) {
-  let gitIndex = -1
-  let pushIndex = -1
-  for (const [index, word] of words.entries()) {
-    if (gitIndex < 0) {
-      if (isGitWord(word)) {
-        gitIndex = index
-      }
-      continue
-    }
-    if (pushIndex < 0) {
-      if (word.text === PUSH_WORD) {
-        pushIndex = index
-      }
-      continue
-    }
-    if (isForcingSignal(word.text)) {
-      return refusal('a forcing `git push` stands behind a command this guard does not read')
-    }
-  }
-  return clearVerdict()
-}
-
-function isGitWord(word: ShellWord) {
-  if (!word.isLiteral) {
-    return true
-  }
-  return programName(word.text) === 'git'
-}
-
-function isForcingSignal(text: string) {
-  if (text.startsWith(FORCE_PREFIX)) {
-    return true
-  }
-  if (text.startsWith(REFSPEC_SEPARATOR)) {
-    return true
-  }
-  if (text.startsWith(LONG_OPTION_PREFIX)) {
-    const option = resolvePushOption(longOptionName(text))
-    return forcingLongOptions.includes(option)
-  }
-  if (text.startsWith(OPTION_PREFIX)) {
-    return text.includes(SHORT_FORCE_FLAG) || text.includes(SHORT_DELETE_FLAG)
-  }
-  return false
-}
-
-const ConfigSettingKind = {
-  valued: 'valued',
-  named: 'named',
-  unnamed: 'unnamed',
+const GitCallKind = {
+  other: 'other',
+  bare: 'bare',
+  refused: 'refused',
+  subcommand: 'subcommand',
 } as const
-type ConfigSettingKind = (typeof ConfigSettingKind)[keyof typeof ConfigSettingKind]
 
-type ConfigSettingPayloads = {
-  [ConfigSettingKind.valued]: { readonly key: string; readonly value: string; readonly label: string }
-  [ConfigSettingKind.named]: { readonly key: string; readonly label: string }
-  [ConfigSettingKind.unnamed]: { readonly label: string }
+type GitSubcommand = {
+  readonly kind: typeof GitCallKind.subcommand
+  readonly globals: readonly string[]
+  readonly subcommand: ShellWord
+  readonly rest: readonly ShellWord[]
 }
 
-type ConfigSetting = { [K in ConfigSettingKind]: { readonly kind: K } & ConfigSettingPayloads[K] }[ConfigSettingKind]
+type GitCall =
+  | { readonly kind: typeof GitCallKind.other }
+  | { readonly kind: typeof GitCallKind.bare }
+  | { readonly kind: typeof GitCallKind.refused; readonly reason: string }
+  | GitSubcommand
 
-function environmentSettings(names: readonly string[]) {
-  const settings: ConfigSetting[] = []
-  for (const name of names) {
-    if (name.startsWith(CONFIG_ENVIRONMENT_PREFIX)) {
-      settings.push({ kind: ConfigSettingKind.unnamed, label: name })
-    }
-  }
-  return settings
-}
-
-function commandLineSetting(options: { readonly option: string; readonly value: string }) {
-  const separatorIndex = options.value.indexOf(VALUE_SEPARATOR)
-  let key = options.value
-  let value = IMPLIED_CONFIG_VALUE
-  if (separatorIndex >= 0) {
-    key = options.value.slice(0, separatorIndex)
-    value = options.value.slice(separatorIndex + 1)
-  }
-  const label = `${options.option} ${key}`
-  if (options.option === '--config-env') {
-    const named: ConfigSetting = { kind: ConfigSettingKind.named, key: key.toLowerCase(), label }
-    return named
-  }
-  const valued: ConfigSetting = { kind: ConfigSettingKind.valued, key: key.toLowerCase(), value, label }
-  return valued
-}
-
-function gitVerdict(options: {
-  readonly words: readonly ShellWord[]
-  readonly settings: readonly ConfigSetting[]
-  readonly depth: number
-}): PushVerdict {
-  if (!isWithinWrapperDepth(options.depth)) {
-    return refusal(`shell wrappers in it nest deeper than ${WRAPPER_DEPTH_MAX}`)
-  }
+function gitCall(options: { readonly words: readonly ShellWord[]; readonly index: number }): GitCall {
   const words = options.words
-  const commandLineSettings: ConfigSetting[] = []
-  let index = 0
-  while (index < words.length) {
-    const word = words[index]
-    assertCondition(word !== undefined, 'a word stands at every index below the length')
-    if (!word.text.startsWith(OPTION_PREFIX)) {
-      break
-    }
-    index += 1
-    const separatorIndex = word.text.indexOf(VALUE_SEPARATOR)
-    let option = word.text
-    let value = ''
-    if (separatorIndex >= 0) {
-      option = word.text.slice(0, separatorIndex)
-      value = word.text.slice(separatorIndex + 1)
-    }
-    if (!gitOptionsWithValue.includes(option)) {
-      continue
-    }
-    if (separatorIndex < 0) {
-      const valueWord = words[index]
-      if (valueWord === undefined) {
-        return clearVerdict()
-      }
-      value = valueWord.text
-      index += 1
-    }
-    if (configOptions.includes(option)) {
-      commandLineSettings.push(commandLineSetting({ option, value }))
-    }
+  const word = words[options.index]
+  assertCondition(word !== undefined, 'a command word stands at the index')
+  const name = programName(word.text)
+  if (name.startsWith(GIT_DASHED_PREFIX)) {
+    const subcommand: ShellWord = { text: name.slice(GIT_DASHED_PREFIX.length), isLiteral: true }
+    return { kind: GitCallKind.subcommand, globals: [], subcommand, rest: words.slice(options.index + 1) }
   }
-  const settings = options.settings.concat(commandLineSettings)
-  const subcommand = words[index]
+  if (name !== GIT_PROGRAM) {
+    return { kind: GitCallKind.other }
+  }
+  const reading = optionReading({ words, start: options.index + 1, grammar: gitGlobalGrammar, owner: GIT_PROGRAM })
+  if (reading.kind === OptionReadingKind.refused) {
+    return { kind: GitCallKind.refused, reason: reading.reason }
+  }
+  const expanded = expandedWordVerdict(words.slice(options.index + 1, reading.end))
+  if (expanded.kind === PushVerdictKind.refused) {
+    return { kind: GitCallKind.refused, reason: expanded.reason }
+  }
+  const subcommand = words[reading.end]
   if (subcommand === undefined) {
+    return { kind: GitCallKind.bare }
+  }
+  return { kind: GitCallKind.subcommand, globals: reading.names, subcommand, rest: words.slice(reading.end + 1) }
+}
+
+function gitVerdict(call: GitSubcommand) {
+  for (const name of call.globals) {
+    if (configOptions.includes(name)) {
+      return refusal(`\`git ${name}\` sets git configuration, which can change what a push does`)
+    }
+  }
+  const expanded = expandedWordVerdict([call.subcommand])
+  if (expanded.kind === PushVerdictKind.refused) {
+    return expanded
+  }
+  const subcommand = call.subcommand.text
+  if (subcommand === PUSH_WORD) {
+    return gitPushVerdict(call.rest)
+  }
+  if (subcommand === CONFIG_WORD) {
+    return refusal('`git config` sets git configuration, which can change what a push does')
+  }
+  if (gitBuiltins.has(subcommand)) {
     return clearVerdict()
   }
-  const rest = words.slice(index + 1)
-  if (subcommand.text !== PUSH_WORD) {
-    const alias = aliasVerdict({ name: subcommand.text, rest, settings, depth: options.depth })
-    if (alias.kind !== AliasKind.absent) {
-      return alias.verdict
-    }
-    if (subcommand.isLiteral) {
-      return clearVerdict()
-    }
-  }
-  return configuredPushVerdict({ push: pushReading(rest), settings })
-}
-
-const AliasKind = {
-  absent: 'absent',
-  judged: 'judged',
-} as const
-type AliasKind = (typeof AliasKind)[keyof typeof AliasKind]
-
-type AliasPayloads = {
-  [AliasKind.absent]: Record<never, never>
-  [AliasKind.judged]: { readonly verdict: PushVerdict }
-}
-
-type Alias = { [K in AliasKind]: { readonly kind: K } & AliasPayloads[K] }[AliasKind]
-
-function aliasVerdict(options: {
-  readonly name: string
-  readonly rest: readonly ShellWord[]
-  readonly settings: readonly ConfigSetting[]
-  readonly depth: number
-}): Alias {
-  const key = `${ALIAS_SECTION}${options.name.toLowerCase()}`
-  for (const setting of options.settings) {
-    switch (setting.kind) {
-      case ConfigSettingKind.valued:
-        if (setting.key === key) {
-          return { kind: AliasKind.judged, verdict: aliasExpansionVerdict({ ...options, value: setting.value }) }
-        }
-        break
-      case ConfigSettingKind.named:
-        if (setting.key === key) {
-          const verdict = refusal(`it runs an alias \`${setting.label}\` sets from the environment, which this guard does not read`)
-          return { kind: AliasKind.judged, verdict }
-        }
-        break
-      case ConfigSettingKind.unnamed:
-        break
-      default:
-        setting satisfies never
-        return unreachable(setting)
-    }
-  }
-  return { kind: AliasKind.absent }
-}
-
-function aliasExpansionVerdict(options: {
-  readonly value: string
-  readonly rest: readonly ShellWord[]
-  readonly settings: readonly ConfigSetting[]
-  readonly depth: number
-}): PushVerdict {
-  if (options.value.startsWith(ALIAS_SHELL_PREFIX)) {
-    const shellCommand = options.value.slice(ALIAS_SHELL_PREFIX.length)
-    const command = `${shellCommand} ${joinedText(options.rest)}`
-    return commandVerdict({ command, depth: options.depth + 1 })
-  }
-  const expansion = options.value.split(WHITESPACE_PATTERN)
-  const words: ShellWord[] = []
-  for (const text of expansion) {
-    if (text !== '') {
-      words.push({ text, isLiteral: true })
-    }
-  }
-  for (const word of options.rest) {
-    words.push(word)
-  }
-  return gitVerdict({ words, settings: options.settings, depth: options.depth + 1 })
-}
-
-function configuredPushVerdict(options: { readonly push: PushReading; readonly settings: readonly ConfigSetting[] }) {
-  const target = pushTargetVerdict(options.push)
-  if (target.kind === PushVerdictKind.refused) {
-    return target
-  }
-  for (const setting of options.settings) {
-    if (isPushSourceSetting(setting)) {
-      return refusal(`it pushes under \`${setting.label}\`, which sets what a push sends`)
-    }
-  }
-  if (!isRewriting(options.push)) {
-    return target
-  }
-  for (const setting of options.settings) {
-    if (isGuardedSetting(setting)) {
-      return refusal(`it forces or deletes under \`${setting.label}\`, which can change what a push sends`)
-    }
-  }
-  return target
-}
-
-function settingKeys(setting: ConfigSetting) {
-  switch (setting.kind) {
-    case ConfigSettingKind.valued:
-    case ConfigSettingKind.named:
-      return [setting.key]
-    case ConfigSettingKind.unnamed:
-      return []
-    default:
-      setting satisfies never
-      return unreachable(setting)
-  }
-}
-
-function isPushSourceSetting(setting: ConfigSetting) {
-  for (const key of settingKeys(setting)) {
-    if (key.startsWith(REMOTE_SECTION)) {
-      if (key.endsWith(MIRROR_VARIABLE)) {
-        return true
-      }
-      if (key.endsWith(PUSH_VARIABLE)) {
-        return true
-      }
-    }
-  }
-  return false
-}
-
-function isGuardedSetting(setting: ConfigSetting) {
-  if (setting.kind === ConfigSettingKind.unnamed) {
-    return true
-  }
-  if (setting.key.startsWith(ALIAS_SECTION)) {
-    return true
-  }
-  if (setting.key.startsWith(PUSH_SECTION)) {
-    return true
-  }
-  return isPushSourceSetting(setting)
-}
-
-function isRewriting(push: PushReading) {
-  if (push.isForced) {
-    return true
-  }
-  if (push.isDeleting) {
-    return true
-  }
-  if (push.isMirror) {
-    return true
-  }
-  if (push.isPruning) {
-    return true
-  }
-  for (const refspec of push.refspecs) {
-    if (refspec.text.startsWith(FORCE_PREFIX)) {
-      return true
-    }
-    if (refspec.text.startsWith(REFSPEC_SEPARATOR)) {
-      return true
-    }
-  }
-  return false
+  return refusal(`\`git ${subcommand}\` is not a git builtin, so what it runs cannot be read`)
 }
 
 type PushReading = {
@@ -982,111 +638,38 @@ type PushReading = {
   readonly isMirror: boolean
   readonly isEveryBranch: boolean
   readonly isPruning: boolean
-  readonly refspecs: readonly ShellWord[]
+  readonly refspecs: readonly string[]
 }
 
-function pushReading(words: readonly ShellWord[]) {
-  let isForced = false
-  let isDeleting = false
-  let isMirror = false
-  let isEveryBranch = false
-  let isPruning = false
-  let isOptionEnded = false
-  const positionals: ShellWord[] = []
-  let index = 0
-  while (index < words.length) {
-    const word = words[index]
-    assertCondition(word !== undefined, 'a word stands at every index below the length')
-    index += 1
-    if (isOptionEnded || !word.text.startsWith(OPTION_PREFIX) || word.text === OPTION_PREFIX) {
-      positionals.push(word)
-      continue
-    }
-    if (word.text === OPTION_END) {
-      isOptionEnded = true
-      continue
-    }
-    if (word.text.startsWith(LONG_OPTION_PREFIX)) {
-      const option = resolvePushOption(longOptionName(word.text))
-      const isValueAttached = word.text.includes(VALUE_SEPARATOR)
-      switch (option) {
-        case 'force':
-        case 'force-with-lease':
-          isForced = true
-          break
-        case 'delete':
-          isDeleting = true
-          break
-        case 'mirror':
-          isMirror = true
-          break
-        case 'all':
-        case 'branches':
-          isEveryBranch = true
-          break
-        case 'prune':
-          isPruning = true
-          break
-        default:
-          break
-      }
-      if (!isValueAttached) {
-        if (pushOptionsWithValue.includes(option)) {
-          index += 1
-        }
-      }
-      continue
-    }
-    const flags = word.text.slice(OPTION_PREFIX.length)
-    for (const [flagIndex, flag] of Array.from(flags).entries()) {
-      if (flag === SHORT_FORCE_FLAG) {
-        isForced = true
-      }
-      if (flag === SHORT_DELETE_FLAG) {
-        isDeleting = true
-      }
-      if (flag === SHORT_VALUE_FLAG) {
-        if (flagIndex === flags.length - 1) {
-          index += 1
-        }
-        break
-      }
-    }
+function gitPushVerdict(words: readonly ShellWord[]) {
+  const expanded = expandedWordVerdict(words)
+  if (expanded.kind === PushVerdictKind.refused) {
+    return expanded
   }
-  const reading: PushReading = {
-    isForced,
-    isDeleting,
-    isMirror,
-    isEveryBranch,
-    isPruning,
-    refspecs: positionals.slice(1),
+  const reading = optionReading({ words, start: 0, grammar: pushGrammar, owner: 'git push' })
+  if (reading.kind === OptionReadingKind.refused) {
+    return refusal(reading.reason)
   }
-  return reading
+  const names = reading.names
+  const refspecWords = reading.operands.slice(1)
+  const push: PushReading = {
+    isForced: isAnyNamed({ names, candidates: forcingOptions }),
+    isDeleting: isAnyNamed({ names, candidates: deletingOptions }),
+    isMirror: names.includes(MIRROR_OPTION),
+    isEveryBranch: isAnyNamed({ names, candidates: everyBranchOptions }),
+    isPruning: names.includes(PRUNE_OPTION),
+    refspecs: Array.from(refspecWords, wordText),
+  }
+  return pushTargetVerdict(push)
 }
 
-function longOptionName(text: string) {
-  assertCondition(text.startsWith(LONG_OPTION_PREFIX), 'a long option opens with two dashes')
-  const [name] = text.slice(LONG_OPTION_PREFIX.length).split(VALUE_SEPARATOR)
-  assertCondition(name !== undefined, 'a split string holds a first piece')
-  return name
-}
-
-function resolvePushOption(name: string) {
-  if (pushLongOptions.includes(name)) {
-    return name
+function isAnyNamed(options: { readonly names: readonly string[]; readonly candidates: readonly string[] }) {
+  for (const name of options.names) {
+    if (options.candidates.includes(name)) {
+      return true
+    }
   }
-  if (name === '') {
-    return name
-  }
-  const candidates = pushLongOptions.filter(function isAbbreviatedBy(option) {
-    return option.startsWith(name)
-  })
-  if (candidates.length === 1) {
-    const [candidate] = candidates
-    assertCondition(candidate !== undefined, 'a single candidate stands at index zero')
-    return candidate
-  }
-  return name
+  return false
 }
 
 function pushTargetVerdict(push: PushReading) {
@@ -1102,7 +685,7 @@ function pushTargetVerdict(push: PushReading) {
     }
   }
   if (push.refspecs.length === 0) {
-    return noRefspecVerdict(push)
+    return refusal('its push names no refspec, so configuration chooses what it sends')
   }
   for (const refspec of push.refspecs) {
     const verdict = refspecVerdict({ refspec, push })
@@ -1113,21 +696,8 @@ function pushTargetVerdict(push: PushReading) {
   return clearVerdict()
 }
 
-function noRefspecVerdict(push: PushReading) {
-  assertCondition(push.refspecs.length === 0, 'the push names no refspec')
-  if (push.isForced) {
-    return refusal(
-      'it force-pushes with no refspec, so `push.default` and the upstream choose its target, which the command does not show',
-    )
-  }
-  if (push.isPruning) {
-    return refusal('`--prune` with no refspec deletes branches its configuration selects, which the command does not show')
-  }
-  return clearVerdict()
-}
-
-function refspecVerdict(options: { readonly refspec: ShellWord; readonly push: PushReading }) {
-  const text = options.refspec.text
+function refspecVerdict(options: { readonly refspec: string; readonly push: PushReading }) {
+  const text = options.refspec
   const isPlusForced = text.startsWith(FORCE_PREFIX)
   let body = text
   if (isPlusForced) {
@@ -1156,9 +726,6 @@ function refspecVerdict(options: { readonly refspec: ShellWord; readonly push: P
     isPrunedPattern = isPattern
   }
   const isTargetRewritten = options.push.isForced || isPlusForced || isDeleting || isPrunedPattern
-  if (!options.refspec.isLiteral) {
-    return expandedRefspecVerdict({ text, source, isSeparated, isTargetRewritten })
-  }
   if (!isTargetRewritten) {
     return clearVerdict()
   }
@@ -1178,36 +745,6 @@ function refspecVerdict(options: { readonly refspec: ShellWord; readonly push: P
     return refusal(`it deletes \`${branch}\` through \`${text}\``)
   }
   return refusal(`it force-updates \`${branch}\` through \`${text}\``)
-}
-
-function expandedRefspecVerdict(options: {
-  readonly text: string
-  readonly source: string
-  readonly isSeparated: boolean
-  readonly isTargetRewritten: boolean
-}) {
-  const reason = `its refspec \`${options.text}\` is expanded by the shell, so the branch it reaches cannot be read`
-  if (options.isTargetRewritten) {
-    return refusal(reason)
-  }
-  if (options.text.includes(FORCE_PREFIX)) {
-    return refusal(reason)
-  }
-  if (options.isSeparated) {
-    if (isExpandable(options.source)) {
-      return refusal(reason)
-    }
-  }
-  return clearVerdict()
-}
-
-function isExpandable(text: string) {
-  for (const character of text) {
-    if (EXPANSION_CHARACTERS.includes(character)) {
-      return true
-    }
-  }
-  return false
 }
 
 function branchName(destination: string) {
