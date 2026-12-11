@@ -280,6 +280,7 @@
             jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(histra "))] == []' ${./claude/base/settings.json}
             jq --exit-status '.extraKnownMarketplaces | has("dotfiles") | not' ${./claude/base/settings.json}
             jq --exit-status '.extraKnownMarketplaces | has("histra") | not' ${./claude/base/settings.json}
+            jq --exit-status '.permissions.deny | index("AskUserQuestion") != null' ${./claude/base/settings.json}
             touch $out
           '';
 
