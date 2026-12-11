@@ -2,14 +2,37 @@ import { assertCondition, unreachable } from './assert'
 
 const SUBSTITUTION_DEPTH_MAX = 8
 const BLANK_CHARACTERS = ' \t'
-const SEPARATOR_CHARACTERS = ';&|'
+const SEPARATOR_CHARACTERS = ';&'
 const REDIRECTION_CHARACTERS = '<>'
 const REDIRECTION_SUFFIX_CHARACTERS = '>&|'
 const DESCRIPTOR_PATTERN = /^[0-9]+$/
 const DESCRIPTOR_CHARACTER_PATTERN = /[0-9-]/
 const LEADING_TABS_PATTERN = /^\t+/
+const GLOB_CHARACTERS = '*?['
+const BRACE_CHARACTERS = '{}'
+const ansiEscapes: ReadonlyMap<string, string> = new Map([
+  ['n', '\n'],
+  ['t', '\t'],
+  ['r', '\r'],
+  ['a', '\u0007'],
+  ['b', '\b'],
+  ['e', '\u001b'],
+  ['E', '\u001b'],
+  ['f', '\f'],
+  ['v', '\v'],
+  ['\\', '\\'],
+  ["'", "'"],
+  ['"', '"'],
+  ['?', '?'],
+])
 
 export type ShellWord = { readonly text: string; readonly isLiteral: boolean }
+
+export type ShellSegment = {
+  readonly words: readonly ShellWord[]
+  readonly inputs: readonly string[]
+  readonly pipeSources: readonly ShellSegment[]
+}
 
 export const ShellReadingKind = {
   read: 'read',
@@ -18,7 +41,7 @@ export const ShellReadingKind = {
 export type ShellReadingKind = (typeof ShellReadingKind)[keyof typeof ShellReadingKind]
 
 type ShellReadingPayloads = {
-  [ShellReadingKind.read]: { readonly segments: readonly (readonly ShellWord[])[] }
+  [ShellReadingKind.read]: { readonly segments: readonly ShellSegment[] }
   [ShellReadingKind.unreadable]: { readonly reason: string }
 }
 
@@ -27,10 +50,11 @@ type ShellReadingMember<K extends ShellReadingKind> = { readonly kind: K } & She
 export type ShellReading = { [K in ShellReadingKind]: ShellReadingMember<K> }[ShellReadingKind]
 
 /**
- * Splits a shell command into its simple commands' words, one segment per command between separators,
- * subshell parentheses, and newlines, with each command substitution's commands as segments of their own.
- * Heredoc bodies, comments, and redirection targets carry no words, and a word holding an expansion is
- * marked as not literal.
+ * Splits a shell command into its simple commands, one segment per command between separators, subshell
+ * parentheses, and newlines, with each command substitution's commands as segments of their own. A segment
+ * carries its words, the here-strings and heredoc bodies redirected into it as its inputs, and the segment
+ * a pipe feeds it from as its pipe source. Comments and redirection targets carry no words, and a word
+ * holding an expansion, a glob, or a brace is marked as not literal.
  */
 export function shellReading(command: string) {
   const lexer = new ShellLexer({ text: command, start: 0, depth: 0, isSubstitution: false })
@@ -51,7 +75,7 @@ const LexOutcomeKind = {
 type LexOutcomeKind = (typeof LexOutcomeKind)[keyof typeof LexOutcomeKind]
 
 type LexOutcomePayloads = {
-  [LexOutcomeKind.read]: { readonly segments: readonly (readonly ShellWord[])[]; readonly end: number }
+  [LexOutcomeKind.read]: { readonly segments: readonly ShellSegment[]; readonly end: number }
   [LexOutcomeKind.unreadable]: { readonly reason: string }
 }
 
@@ -60,12 +84,13 @@ type LexOutcome = { [K in LexOutcomeKind]: { readonly kind: K } & LexOutcomePayl
 const WordRole = {
   argument: 'argument',
   redirectionTarget: 'redirectionTarget',
+  hereString: 'hereString',
   heredocDelimiter: 'heredocDelimiter',
   heredocDelimiterTabStripped: 'heredocDelimiterTabStripped',
 } as const
 type WordRole = (typeof WordRole)[keyof typeof WordRole]
 
-type Heredoc = { readonly delimiter: string; readonly isTabStripped: boolean }
+type Heredoc = { readonly delimiter: string; readonly isTabStripped: boolean; readonly inputs: string[] }
 
 const StepKind = {
   continued: 'continued',
@@ -99,13 +124,16 @@ class ShellLexer {
   readonly #text: string
   readonly #depth: number
   readonly #isSubstitution: boolean
-  readonly #segments: ShellWord[][] = []
+  readonly #segments: ShellSegment[] = []
   readonly #heredocs: Heredoc[] = []
   #index: number
   #words: ShellWord[] = []
+  #inputs: string[] = []
+  #pipeSources: readonly ShellSegment[] = []
   #word = ''
   #isWordStarted = false
   #isWordLiteral = true
+  #isWordBraced = false
   #role: WordRole = WordRole.argument
   #parenthesisDepth = 0
 
@@ -177,7 +205,7 @@ class ShellLexer {
       this.#finishWord()
       this.#finishSegment()
       this.#index += 1
-      this.#skipHeredocBodies()
+      this.#readHeredocBodies()
       return stepContinued()
     }
     if (character === '#') {
@@ -198,6 +226,9 @@ class ShellLexer {
       this.#finishWord()
       this.#readRedirection()
       return stepContinued()
+    }
+    if (character === '|') {
+      return this.#readBar()
     }
     if (SEPARATOR_CHARACTERS.includes(character)) {
       this.#finishWord()
@@ -246,10 +277,37 @@ class ShellLexer {
       case '`':
         return this.#readBackticks()
       default:
-        this.#word += character
-        this.#index += 1
-        return stepContinued()
+        return this.#readPlain(character)
     }
+  }
+
+  #readPlain(character: string) {
+    if (GLOB_CHARACTERS.includes(character)) {
+      this.#isWordLiteral = false
+    }
+    if (BRACE_CHARACTERS.includes(character)) {
+      this.#isWordBraced = true
+    }
+    this.#word += character
+    this.#index += 1
+    return stepContinued()
+  }
+
+  #readBar() {
+    assertCondition(this.#character(0) === '|', 'a bar is read at a bar')
+    this.#finishWord()
+    const following = this.#character(1)
+    if (following === '|') {
+      this.#finishSegment()
+      this.#index += 2
+      return stepContinued()
+    }
+    this.#pipeSources = this.#finishSegment()
+    this.#index += 1
+    if (following === '&') {
+      this.#index += 1
+    }
+    return stepContinued()
   }
 
   #readSingleQuoted() {
@@ -284,7 +342,7 @@ class ShellLexer {
         this.#readEscape()
         return stepContinued()
       case '$':
-        return this.#readDollar()
+        return this.#readExpansion()
       case '`':
         return this.#readBackticks()
       default:
@@ -303,6 +361,47 @@ class ShellLexer {
   }
 
   #readDollar() {
+    const following = this.#character(1)
+    if (following === "'") {
+      return this.#readAnsiQuoted()
+    }
+    if (following === '"') {
+      this.#index += 1
+      return this.#readDoubleQuoted()
+    }
+    return this.#readExpansion()
+  }
+
+  #readAnsiQuoted() {
+    let position = this.#index + 2
+    while (position < this.#text.length) {
+      const character = this.#text.charAt(position)
+      if (character === "'") {
+        this.#index = position + 1
+        return stepContinued()
+      }
+      if (character === '\\') {
+        this.#readAnsiEscape(this.#text.charAt(position + 1))
+        position += 2
+        continue
+      }
+      this.#word += character
+      position += 1
+    }
+    return stepFailed('an ANSI-C quote in it is never closed')
+  }
+
+  #readAnsiEscape(escaped: string) {
+    const decoded = ansiEscapes.get(escaped)
+    if (decoded === undefined) {
+      this.#isWordLiteral = false
+      this.#word += `\\${escaped}`
+      return
+    }
+    this.#word += decoded
+  }
+
+  #readExpansion() {
     this.#isWordLiteral = false
     if (this.#character(1) !== '(') {
       this.#word += '$'
@@ -366,17 +465,17 @@ class ShellLexer {
     return stepContinued()
   }
 
-  #adoptSegments(segments: readonly (readonly ShellWord[])[]) {
+  #adoptSegments(segments: readonly ShellSegment[]) {
     for (const segment of segments) {
-      assertCondition(segment.length > 0, 'a read segment holds a word')
-      this.#segments.push(Array.from(segment))
+      assertCondition(segment.words.length > 0, 'a read segment holds a word')
+      this.#segments.push(segment)
     }
   }
 
   #readRedirection() {
     if (this.#text.startsWith('<<<', this.#index)) {
       this.#index += 3
-      this.#role = WordRole.redirectionTarget
+      this.#role = WordRole.hereString
       return
     }
     if (this.#text.startsWith('<<-', this.#index)) {
@@ -436,14 +535,15 @@ class ShellLexer {
     this.#index = lineEnd
   }
 
-  #skipHeredocBodies() {
+  #readHeredocBodies() {
     for (const heredoc of this.#heredocs) {
-      this.#skipHeredocBody(heredoc)
+      this.#readHeredocBody(heredoc)
     }
     this.#heredocs.length = 0
   }
 
-  #skipHeredocBody(heredoc: Heredoc) {
+  #readHeredocBody(heredoc: Heredoc) {
+    const lines: string[] = []
     while (this.#index < this.#text.length) {
       let lineEnd = this.#text.indexOf('\n', this.#index)
       if (lineEnd < 0) {
@@ -456,27 +556,38 @@ class ShellLexer {
         candidate = line.replace(LEADING_TABS_PATTERN, '')
       }
       if (candidate === heredoc.delimiter) {
-        return
+        break
       }
+      lines.push(line)
     }
+    heredoc.inputs.push(lines.join('\n'))
   }
 
   #finishWord() {
     if (!this.#isWordStarted) {
       return
     }
-    const word: ShellWord = { text: this.#word, isLiteral: this.#isWordLiteral }
+    let isLiteral = this.#isWordLiteral
+    if (this.#isWordBraced) {
+      if (!isReservedBrace(this.#word)) {
+        isLiteral = false
+      }
+    }
+    const word: ShellWord = { text: this.#word, isLiteral }
     switch (this.#role) {
       case WordRole.argument:
         this.#words.push(word)
         break
       case WordRole.redirectionTarget:
         break
+      case WordRole.hereString:
+        this.#inputs.push(word.text)
+        break
       case WordRole.heredocDelimiter:
-        this.#heredocs.push({ delimiter: word.text, isTabStripped: false })
+        this.#heredocs.push({ delimiter: word.text, isTabStripped: false, inputs: this.#inputs })
         break
       case WordRole.heredocDelimiterTabStripped:
-        this.#heredocs.push({ delimiter: word.text, isTabStripped: true })
+        this.#heredocs.push({ delimiter: word.text, isTabStripped: true, inputs: this.#inputs })
         break
       default:
         this.#role satisfies never
@@ -490,15 +601,33 @@ class ShellLexer {
     this.#word = ''
     this.#isWordStarted = false
     this.#isWordLiteral = true
+    this.#isWordBraced = false
   }
 
   #finishSegment() {
     assertCondition(!this.#isWordStarted, 'a segment ends after its last word')
     this.#role = WordRole.argument
     if (this.#words.length === 0) {
-      return
+      this.#inputs = []
+      const none: readonly ShellSegment[] = []
+      return none
     }
-    this.#segments.push(this.#words)
+    const segment: ShellSegment = { words: this.#words, inputs: this.#inputs, pipeSources: this.#pipeSources }
+    this.#segments.push(segment)
     this.#words = []
+    this.#inputs = []
+    this.#pipeSources = []
+    const finished: readonly ShellSegment[] = [segment]
+    return finished
+  }
+}
+
+function isReservedBrace(text: string) {
+  switch (text) {
+    case '{':
+    case '}':
+      return true
+    default:
+      return false
   }
 }

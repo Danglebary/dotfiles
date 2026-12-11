@@ -142,16 +142,6 @@ async function coreRun(_engine: EngineInterface, _e: ToolCallInput) {
   return { result: CORE_RESULT }
 }
 
-function branchReading(stdout: string) {
-  return async function answerBranchRead(_engine: EngineInterface, _e: unknown) {
-    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
-  }
-}
-
-async function refuseProcess(_engine: EngineInterface, _e: unknown) {
-  return { deny: 'no process runs in this test' }
-}
-
 test('a force push naming main is refused before it runs', async ($, on) => {
   on('tool.call', coreRun)
 
@@ -168,33 +158,12 @@ test('a command that pushes nothing runs', async ($, on) => {
   expect(answer.result).toBe(CORE_RESULT)
 })
 
-test('a forcing push with no refspec from main is refused', async ($, on) => {
+test('a forcing push naming no refspec is refused before it runs', async ($, on) => {
   on('tool.call', coreRun)
-  on('process.run', branchReading('main\n'))
 
   const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force' })
 
   expect(answer.deny).toBe(
-    `dotfiles refused this command, because it force-pushes with no refspec, which targets the current branch, and the current branch is \`main\`. ${PUSH_RULE}`,
-  )
-})
-
-test('a forcing push with no refspec from another branch runs', async ($, on) => {
-  on('tool.call', coreRun)
-  on('process.run', branchReading('my-branch\n'))
-
-  const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force' })
-
-  expect(answer.result).toBe(CORE_RESULT)
-})
-
-test('a push the guard fails while judging is refused', async ($, on) => {
-  on('tool.call', coreRun)
-  on('process.run', refuseProcess)
-
-  const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force' })
-
-  expect(answer.deny).toBe(
-    `dotfiles did not run this command, because its guard on force pushes and deletions of main and master failed (throw) while judging it. ${PUSH_RULE}`,
+    `dotfiles refused this command, because it force-pushes with no refspec, so \`push.default\` and the upstream choose its target, which the command does not show. ${PUSH_RULE}`,
   )
 })

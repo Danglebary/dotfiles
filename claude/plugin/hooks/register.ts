@@ -2,8 +2,7 @@ import type { Register } from 'claude-code'
 
 import { assertCondition, unreachable } from './assert'
 import { CommitLineKind, commitLineRewrite } from './commit-line'
-import type { BranchQuery } from './push-guard'
-import { BranchVerdictKind, branchVerdict, isPushMentioned, PushVerdictKind, pushVerdict } from './push-guard'
+import { GuardFailureVerdictKind, guardFailureVerdict, PushVerdictKind, pushVerdict } from './push-guard'
 import { SteerKind, steerRewrite } from './steer'
 
 const STEER_TOAST_OPENING = 'dotfiles: the auto-mode reminder reached the model unchanged, because'
@@ -13,7 +12,6 @@ const PUSH_FAILURE_OPENING =
   'dotfiles did not run this command, because its guard on force pushes and deletions of main and master failed'
 const PUSH_RULE =
   'History pushed to main or master is fixed: correct it with a new commit on top and push that without force. To force-push another branch, name it in the refspec, as in `git push --force-with-lease origin my-branch`.'
-const BRANCH_READ_TIMEOUT_MS = 5_000
 
 export const register: Register = on => {
   on('prompt.attachment', { type: 'auto_mode' }, async ($, e, next) => {
@@ -49,7 +47,7 @@ export const register: Register = on => {
     }
   })
 
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+  on('tool.call', { tool: 'Bash' }, async (_$, e, next) => {
     const command = e.command
     assertCondition(typeof command === 'string', 'a Bash call carries its command as a string')
     const verdict = pushVerdict(command)
@@ -58,40 +56,28 @@ export const register: Register = on => {
         return await next(e)
       case PushVerdictKind.refused:
         return { deny: pushRefusal(verdict.reason) }
-      case PushVerdictKind.branchNeeded:
-        break
       default:
         verdict satisfies never
         return unreachable(verdict)
     }
-    for (const query of verdict.queries) {
-      const reading = await $.process.run(query.argv, branchReadInit(query))
-      const branch = branchVerdict(reading)
-      if (branch.kind === BranchVerdictKind.refused) {
-        return { deny: pushRefusal(branch.reason) }
-      }
-    }
-    return await next(e)
-  }).catch(async ($, e, next) => {
+  }).catch(async (_$, e, next) => {
     if (next.called) {
       return await next(e)
     }
-    const command = e.command
-    if (typeof command === 'string') {
-      if (!isPushMentioned(command)) {
+    const failure = guardFailureVerdict(e.command)
+    switch (failure.kind) {
+      case GuardFailureVerdictKind.run:
         return await next(e)
-      }
+      case GuardFailureVerdictKind.refused:
+        return { deny: `${PUSH_FAILURE_OPENING} (${next.error.kind}) while judging it. ${PUSH_RULE}` }
+      default:
+        failure.kind satisfies never
+        return unreachable(failure.kind)
     }
-    return { deny: `${PUSH_FAILURE_OPENING} (${next.error.kind}) while judging it. ${PUSH_RULE}` }
   })
 }
 
 function pushRefusal(reason: string) {
   assertCondition(reason.length > 0, 'a push refusal states its reason')
   return `${PUSH_REFUSAL_OPENING} ${reason}. ${PUSH_RULE}`
-}
-
-function branchReadInit(query: BranchQuery) {
-  assertCondition(query.argv.length > 0, 'a branch query names its program')
-  return { env: query.environment, timeoutMs: BRANCH_READ_TIMEOUT_MS }
 }
