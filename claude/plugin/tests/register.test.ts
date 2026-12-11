@@ -1,4 +1,4 @@
-import type { EngineInterface, PromptAttachmentInput, ToolDescribeInput } from 'claude-code'
+import type { EngineInterface, PromptAttachmentInput, ToolCallInput, ToolDescribeInput } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { COMMIT_LINE_REPLACEMENT, STEER_REPLACEMENT } from '../hooks/replacement'
@@ -132,4 +132,38 @@ test('a commit-or-push line the mod does not recognize reaches the model as it i
   expect(toasts).toEqual([
     "dotfiles: the Bash tool's commit-or-push line reached the model unchanged, because it says only when the user asks but carries no commit-or-push sentence this mod recognizes.",
   ])
+})
+
+const PUSH_RULE =
+  'A command that can push runs only where each push in it is a `git push` in literal words that names its branch wherever it forces, deletes, or prunes, run directly or through `timeout`, `nice`, `nohup`, `env`, `command`, or `nix develop --command`, no shell or interpreter in it runs text naming push, and none force-updates or deletes main or master. History pushed to main or master is fixed: correct it with a new commit on top and push that without force.'
+const CORE_RESULT = 'the command ran'
+
+async function coreRun(_engine: EngineInterface, _e: ToolCallInput) {
+  return { result: CORE_RESULT }
+}
+
+test('a force push naming main is refused before it runs', async ($, on) => {
+  on('tool.call', coreRun)
+
+  const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force origin main' })
+
+  expect(answer.deny).toBe(`dotfiles refused this command, because it force-updates \`main\` through \`main\`. ${PUSH_RULE}`)
+})
+
+test('a command that pushes nothing runs', async ($, on) => {
+  on('tool.call', coreRun)
+
+  const answer = await $.tool.call({ tool: 'Bash', command: 'git status' })
+
+  expect(answer.result).toBe(CORE_RESULT)
+})
+
+test('a forcing push naming no refspec is refused before it runs', async ($, on) => {
+  on('tool.call', coreRun)
+
+  const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force' })
+
+  expect(answer.deny).toBe(
+    `dotfiles refused this command, because it forces, deletes, or prunes with no refspec, so configuration chooses the branches it rewrites. ${PUSH_RULE}`,
+  )
 })

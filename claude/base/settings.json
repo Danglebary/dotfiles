@@ -55,6 +55,9 @@
     "ask": [
       "Bash(git push --force:*)",
       "Bash(git push -f:*)"
+    ],
+    "deny": [
+      "AskUserQuestion"
     ]
   },
   "autoMode": {
