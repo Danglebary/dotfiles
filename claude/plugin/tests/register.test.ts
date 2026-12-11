@@ -1,4 +1,4 @@
-import type { EngineInterface, PromptAttachmentInput, ToolDescribeInput } from 'claude-code'
+import type { EngineInterface, PromptAttachmentInput, ToolCallInput, ToolDescribeInput } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { COMMIT_LINE_REPLACEMENT, STEER_REPLACEMENT } from '../hooks/replacement'
@@ -132,4 +132,69 @@ test('a commit-or-push line the mod does not recognize reaches the model as it i
   expect(toasts).toEqual([
     "dotfiles: the Bash tool's commit-or-push line reached the model unchanged, because it says only when the user asks but carries no commit-or-push sentence this mod recognizes.",
   ])
+})
+
+const PUSH_RULE =
+  'History pushed to main or master is fixed: correct it with a new commit on top and push that without force. To force-push another branch, name it in the refspec, as in `git push --force-with-lease origin my-branch`.'
+const CORE_RESULT = 'the command ran'
+
+async function coreRun(_engine: EngineInterface, _e: ToolCallInput) {
+  return { result: CORE_RESULT }
+}
+
+function branchReading(stdout: string) {
+  return async function answerBranchRead(_engine: EngineInterface, _e: unknown) {
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  }
+}
+
+async function refuseProcess(_engine: EngineInterface, _e: unknown) {
+  return { deny: 'no process runs in this test' }
+}
+
+test('a force push naming main is refused before it runs', async ($, on) => {
+  on('tool.call', coreRun)
+
+  const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force origin main' })
+
+  expect(answer.deny).toBe(`dotfiles refused this command, because it force-updates \`main\` through \`main\`. ${PUSH_RULE}`)
+})
+
+test('a command that pushes nothing runs', async ($, on) => {
+  on('tool.call', coreRun)
+
+  const answer = await $.tool.call({ tool: 'Bash', command: 'git status' })
+
+  expect(answer.result).toBe(CORE_RESULT)
+})
+
+test('a forcing push with no refspec from main is refused', async ($, on) => {
+  on('tool.call', coreRun)
+  on('process.run', branchReading('main\n'))
+
+  const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force' })
+
+  expect(answer.deny).toBe(
+    `dotfiles refused this command, because it force-pushes with no refspec, which targets the current branch, and the current branch is \`main\`. ${PUSH_RULE}`,
+  )
+})
+
+test('a forcing push with no refspec from another branch runs', async ($, on) => {
+  on('tool.call', coreRun)
+  on('process.run', branchReading('my-branch\n'))
+
+  const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force' })
+
+  expect(answer.result).toBe(CORE_RESULT)
+})
+
+test('a push the guard fails while judging is refused', async ($, on) => {
+  on('tool.call', coreRun)
+  on('process.run', refuseProcess)
+
+  const answer = await $.tool.call({ tool: 'Bash', command: 'git push --force' })
+
+  expect(answer.deny).toBe(
+    `dotfiles did not run this command, because its guard on force pushes and deletions of main and master failed (throw) while judging it. ${PUSH_RULE}`,
+  )
 })

@@ -1,6 +1,6 @@
 # The dotfiles plugin
 
-A Claude Code plugin whose mods bring what Claude Code tells the model in line with the guide composed from `claude/base`. A mod is a TypeScript hooks module Claude Code loads into its own process: `hooks/hooks.json` names `hooks/register.ts`, whose `register(on)` hooks engine events, reads and rewrites what passes through them, and calls the engine through `$`. Two mods stand today: one rewrites the bash-first steer in Claude Code's auto-mode reminder, and one rewrites the commit-or-push sentence in the Bash tool's description.
+A Claude Code plugin whose mods bring what Claude Code tells the model in line with the guide composed from `claude/base`. A mod is a TypeScript hooks module Claude Code loads into its own process: `hooks/hooks.json` names `hooks/register.ts`, whose `register(on)` hooks engine events, reads and rewrites what passes through them, and calls the engine through `$`. Three mods stand today: one rewrites the bash-first steer in Claude Code's auto-mode reminder, one rewrites the commit-or-push sentence in the Bash tool's description, and one refuses a Bash `git push` that would force-update or delete `main` or `master`.
 
 ## Sources
 
@@ -10,6 +10,7 @@ The contract is the TypeScript declarations Claude Code ships for the mod API: e
 - How an installed plugin's version is computed and when it updates: https://code.claude.com/docs/en/plugins/loading#versions-and-updates — checked 2026-10-14
 - Hosting a marketplace, refs included: https://code.claude.com/docs/en/plugins/host-marketplace — checked 2026-10-14
 - Claude Code's `plugin-authoring` skill, for making or debugging a mod in a session
+- `tool.call`, a guard's `.catch` handler, and `next.called`: https://code.claude.com/docs/en/plugins/mods/events.md — checked 2026-12-11
 
 ## Installation and configuration
 
@@ -21,7 +22,7 @@ Claude Code re-syncs marketplaces with settings only when a session starts; `/re
 
 ## Working on a mod
 
-Pure logic stands in its own module and `register.ts` is the shell around it: `steer.ts` computes the rewrite as a `kind`-keyed outcome, and the hook in `register.ts` decides what reaches the model and when the person is told. Tests stand under `tests/`.
+Pure logic stands in its own module and `register.ts` is the shell around it: `steer.ts` computes the rewrite as a `kind`-keyed outcome, and the hook in `register.ts` decides what reaches the model and when the person is told. `push-guard.ts` judges a command and `shell-words.ts` splits it into words, and the `tool.call` hook runs the one process a judgment asks for. Tests stand under `tests/`.
 
 `claude plugin test claude/plugin` runs the tests. A test file and everything it imports load the way a hooks module does: by relative path and from `claude-code` alone, so `node:fs` is refused, and every file ends in a code extension, so text a mod needs is a constant in a `.ts` file, as `replacement.ts` is. The test engine has no `$.fs`. A test stands in for Claude Code's core by registering its own hook beneath the mod with `on(...)`, and an event nothing answers throws, naming the event.
 
@@ -44,3 +45,9 @@ A `prompt.attachment` answer holds for the process and is asked again on resume,
 ## The Bash tool's commit-or-push line
 
 `commitLineRewrite` reads the Bash tool's description, which a `tool.describe` hook narrowed to the tool `Bash` receives from the engine's answer, and replaces the one sentence `Commit or push only when the user asks.` with `COMMIT_LINE_REPLACEMENT`, leaving the rest of its line and the description byte for byte; the hook keeps the engine's placement. A description carrying neither that sentence nor the words `only when the user asks` passes as it is. One that carries the sentence twice, or the words with no exact sentence, passes as it is with a toast, which is how a reworded line from a new Claude Code release shows up: add its wording as a test row and widen the match to it. The fixture is Claude Code 2.1.300's Git section of the description.
+
+## The force-push guard
+
+`pushVerdict` splits a Bash command into its simple commands, those inside command substitutions included, and judges each `git push` among them, past `git -C`, `git -c`, and environment assignments. It refuses one that would force-update or delete `main` or `master` on any remote: `--force`, `-f` alone or among combined short flags, `--force-with-lease`, `--mirror`, a `+` refspec, `--delete` or `-d`, a `:main` refspec, a pattern refspec, and a forcing refspec the shell expands. A forcing push naming no refspec, or a forced `HEAD`, targets the current branch: the hook reads it with `git symbolic-ref` under the push's own `-C` and environment, and `branchVerdict` refuses `main`, `master`, and a branch it cannot read. A `cd` earlier in the command, a forcing push behind a command the guard does not read (`sudo`, `xargs`), and a command whose quotes never close are refused rather than guessed. The hook's `.catch` refuses a command mentioning `push` when the guard throws or times out before calling `next`, so a failing guard fails closed.
+
+The hook cannot see the Bash tool's own working directory, which a `cd` in an earlier call moves: the branch read runs in the session's directory, or the subagent's.
