@@ -53,25 +53,22 @@
       pluginToolModules = import ./plugin-tools.nix inputs;
 
       ownMarketplace = (builtins.fromJSON (builtins.readFile ./.claude-plugin/marketplace.json)).name;
+      baseSettingsDocument = builtins.fromJSON (builtins.readFile ./claude/base/settings.json);
 
-      # Every plugin the base layer enables from another repository's
-      # marketplace, by name, with its marketplace dropped. A plugin from this
-      # repository's own marketplace ships in this tree and is held to no binary.
       basePluginNames =
         let
-          baseSettings = builtins.fromJSON (builtins.readFile ./claude/base/settings.json);
-          enabledPlugins = nixpkgs.lib.filterAttrs (_: enabled: enabled) baseSettings.enabledPlugins;
+          enabledPlugins = nixpkgs.lib.filterAttrs (_: enabled: enabled) baseSettingsDocument.enabledPlugins;
           isForeign = id: !(nixpkgs.lib.hasSuffix "@${ownMarketplace}" id);
           pluginIds = builtins.filter isForeign (builtins.attrNames enabledPlugins);
         in
         map (id: builtins.head (nixpkgs.lib.splitString "@" id)) pluginIds;
-      pluginsWithoutTools = builtins.filter (
-        name: !(builtins.hasAttr name pluginToolModules)
+      basePluginsByTool = nixpkgs.lib.partition (
+        name: builtins.hasAttr name pluginToolModules
       ) basePluginNames;
-      pluginsWithTools = builtins.filter (name: builtins.hasAttr name pluginToolModules) basePluginNames;
+      pluginsWithTools = basePluginsByTool.right;
+      pluginsWithoutTools = basePluginsByTool.wrong;
 
-      baseMarketplaces =
-        (builtins.fromJSON (builtins.readFile ./claude/base/settings.json)).extraKnownMarketplaces;
+      baseMarketplaces = baseSettingsDocument.extraKnownMarketplaces;
       pluginRefMismatches =
         system:
         let
@@ -108,35 +105,53 @@
                 (checkHome pkgs)
               ];
             };
-          activationPackage = module: (homeConfiguration module).activationPackage;
-          overlaySettingsFile =
-            module: (homeConfiguration module).config.home.file.".claude/overlay/settings.json".source;
-          personalModule = {
-            imports = [ self.homeManagerModules.default ];
-            claudeHome.personal.enable = true;
+          moduleWith = definitions: {
+            imports = [
+              self.homeManagerModules.default
+              definitions
+            ];
           };
-          personalGatedModule = moduleWith {
+          defaultConfiguration = homeConfiguration self.homeManagerModules.default;
+          personalConfiguration = homeConfiguration (moduleWith {
+            claudeHome.personal.enable = true;
+          });
+          personalGatedConfiguration = homeConfiguration (moduleWith {
             claudeHome.personal.enable = true;
             claudeHome.mergeApproval.enable = true;
-          };
-          personalElsewhereModule = moduleWith {
+          });
+          personalElsewhereConfiguration = homeConfiguration (moduleWith {
             claudeHome.personal.enable = true;
             claudeHome.personal.histraCheckout = "/srv/histra";
-          };
-          checkHomeDirectory = (checkHome pkgs).home.homeDirectory;
-          mergeApprovalOffModule = {
-            imports = [ self.homeManagerModules.default ];
+          });
+          mergeApprovalOffConfiguration = homeConfiguration (moduleWith {
             claudeHome.mergeApproval.enable = false;
-          };
+          });
+          commentsReplacedConfiguration = homeConfiguration (moduleWith {
+            claudeHome.overlay.replacements.comments = "# Comments\n\n- Write none.";
+          });
+          pluginToolsConfiguration = homeConfiguration self.homeManagerModules.pluginTools;
+          checkHomeDirectory = (checkHome pkgs).home.homeDirectory;
           overlayGitGuidePath = ".claude/overlay/guide/git.md";
           overlayCommentsReplacementPath = ".claude/overlay/replacements/comments.md";
           overlayRustRulePath = ".claude/overlay/rules/rust/comments.md";
-          commentsReplacedModule = moduleWith {
-            claudeHome.overlay.replacements.comments = "# Comments\n\n- Write none.";
-          };
-          homeFiles = module: (homeConfiguration module).config.home.file;
-          # The overlay layer exactly as activation links it into a home.
-          overlayLayer = module: "${(homeConfiguration module).config.home-files}/.claude/overlay";
+          homeFiles = configuration: configuration.config.home.file;
+          overlaySettingsFile =
+            configuration: (homeFiles configuration).".claude/overlay/settings.json".source;
+          overlayLayer = configuration: "${configuration.config.home-files}/.claude/overlay";
+          personalPluginIds = [
+            "dotfiles@dotfiles"
+            "histra@histra"
+            "histra-tui@histra"
+          ];
+          personalPluginIdArguments = nixpkgs.lib.escapeShellArgs personalPluginIds;
+          refMismatches = pluginRefMismatches system;
+          passed = name: pkgs.runCommand name { } "touch $out";
+          checkWithoutFaults =
+            { faults, check }:
+            let
+              found = builtins.filter (fault: fault.found) faults;
+            in
+            if found == [ ] then check else throw (builtins.head found).message;
           # home-manager throws on reading any part of a configuration whose
           # assertions fail, and a conflict between two home.file sources throws
           # only once that file's source is read, so a refusal is observable only
@@ -144,12 +159,6 @@
           # is paired with an accepted one differing only in the definition under
           # test.
           evaluates = module: (builtins.tryEval (homeConfiguration module).config.home-files.drvPath).success;
-          moduleWith = definitions: {
-            imports = [
-              self.homeManagerModules.default
-              definitions
-            ];
-          };
           refusalCases = {
             "a topic name that is no plain file name" = {
               accepted = moduleWith { claudeHome.overlay.guide.rules = "- A rule."; };
@@ -235,21 +244,14 @@
           acceptedRefused = caseNamesWhere (case: evaluates case.refused);
         in
         {
-          # Builds every package and the generated files, so a module that
-          # evaluates but links a missing path or a broken package fails here.
-          module = activationPackage self.homeManagerModules.default;
+          module = defaultConfiguration.activationPackage;
 
-          # The personal overlay's settings are the personal settings' alone: a
-          # machine that enables them gets the dotfiles and histra plugins, the histra
-          # read verbs' allow entries, and the auto-mode entries through its
-          # overlay, and no merge ask entry unless it turns the gate back on; the
-          # base layer and a machine that does not enable them carry none of it.
           personal = pkgs.runCommand "dotfiles-personal" { nativeBuildInputs = [ pkgs.jq ]; } ''
-            personal=${overlaySettingsFile personalModule}
-            jq --exit-status '.enabledPlugins["dotfiles@dotfiles"] == true' "$personal"
+            personal=${overlaySettingsFile personalConfiguration}
+            for plugin in ${personalPluginIdArguments}; do
+              jq --exit-status --arg plugin "$plugin" '.enabledPlugins[$plugin] == true' "$personal"
+            done
             jq --exit-status '.extraKnownMarketplaces.dotfiles.source.repo == "Danglebary/dotfiles"' "$personal"
-            jq --exit-status '.enabledPlugins["histra@histra"] == true' "$personal"
-            jq --exit-status '.enabledPlugins["histra-tui@histra"] == true' "$personal"
             jq --exit-status --arg path "${checkHomeDirectory}/projects/pirr" \
               '.extraKnownMarketplaces.histra.source == {source: "directory", path: $path}' "$personal"
             jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(pirr "))] == []' "$personal"
@@ -263,160 +265,181 @@
               '.autoMode.allow | map(select(startswith("histra Workstream Merges:")))[0] | contains($workstreams)' "$personal"
             jq --exit-status '[.permissions.ask[]? | select(contains("gh pr merge"))] == []' "$personal"
 
-            jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' ${overlaySettingsFile personalGatedModule}
-            jq --exit-status '.extraKnownMarketplaces.histra.source.path == "/srv/histra"' ${overlaySettingsFile personalElsewhereModule}
+            jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' ${overlaySettingsFile personalGatedConfiguration}
+            jq --exit-status '.extraKnownMarketplaces.histra.source.path == "/srv/histra"' ${overlaySettingsFile personalElsewhereConfiguration}
 
-            impersonal=${overlaySettingsFile self.homeManagerModules.default}
-            jq --exit-status '.enabledPlugins // {} | has("dotfiles@dotfiles") | not' "$impersonal"
-            jq --exit-status '.enabledPlugins // {} | has("histra@histra") | not' "$impersonal"
-            jq --exit-status '.enabledPlugins // {} | has("histra-tui@histra") | not' "$impersonal"
+            impersonal=${overlaySettingsFile defaultConfiguration}
+            for plugin in ${personalPluginIdArguments}; do
+              jq --exit-status --arg plugin "$plugin" '.enabledPlugins // {} | has($plugin) | not' "$impersonal"
+            done
             jq --exit-status '.extraKnownMarketplaces // {} | has("histra") | not' "$impersonal"
             jq --exit-status 'has("autoMode") | not' "$impersonal"
             jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(pirr "))] == []' "$impersonal"
             jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(histra "))] == []' "$impersonal"
-            jq --exit-status '.enabledPlugins | has("dotfiles@dotfiles") | not' ${./claude/base/settings.json}
-            jq --exit-status '.enabledPlugins | has("histra@histra") | not' ${./claude/base/settings.json}
-            jq --exit-status '.enabledPlugins | has("histra-tui@histra") | not' ${./claude/base/settings.json}
-            jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(pirr "))] == []' ${./claude/base/settings.json}
-            jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(histra "))] == []' ${./claude/base/settings.json}
-            jq --exit-status '.extraKnownMarketplaces | has("dotfiles") | not' ${./claude/base/settings.json}
-            jq --exit-status '.extraKnownMarketplaces | has("histra") | not' ${./claude/base/settings.json}
-            jq --exit-status '.permissions.deny | index("AskUserQuestion") != null' ${./claude/base/settings.json}
             touch $out
           '';
 
-          personalGuide =
-            if builtins.hasAttr overlayCommentsReplacementPath (homeFiles self.homeManagerModules.default) then
-              throw "claudeHome.personal.enable = false still writes ~/${overlayCommentsReplacementPath}."
-            else if builtins.hasAttr overlayRustRulePath (homeFiles self.homeManagerModules.default) then
-              throw "claudeHome.personal.enable = false still writes ~/${overlayRustRulePath}."
-            else
-              pkgs.runCommand "dotfiles-personal-guide" { nativeBuildInputs = [ pkgs.jq ]; } ''
-                overlay=${overlayLayer personalModule}
-                bash ${./claude/bin}/compose personal ${./claude/base} "$overlay"
-                bash ${./claude/bin}/compose gated ${./claude/base} ${overlayLayer personalGatedModule}
-                instructions="$(cat personal/CLAUDE.md)"
+          baseSettings = pkgs.runCommand "dotfiles-base-settings" { nativeBuildInputs = [ pkgs.jq ]; } ''
+            base=${./claude/base/settings.json}
+            for plugin in ${personalPluginIdArguments}; do
+              jq --exit-status --arg plugin "$plugin" '.enabledPlugins | has($plugin) | not' "$base"
+            done
+            jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(pirr "))] == []' "$base"
+            jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(histra "))] == []' "$base"
+            jq --exit-status '.extraKnownMarketplaces | has("dotfiles") | not' "$base"
+            jq --exit-status '.extraKnownMarketplaces | has("histra") | not' "$base"
+            jq --exit-status '.permissions.deny | index("AskUserQuestion") != null' "$base"
+            touch $out
+          '';
 
-                comments_topic="$(cat personal/topics/comments.md)"
-                [ "$comments_topic" = "$(cat "$overlay/replacements/comments.md")" ]
-                [[ "$instructions" == *"$comments_topic"* ]]
-                grep --quiet --fixed-strings '**Source carries two kinds of comment and no other.**' personal/CLAUDE.md
-                if grep --quiet --fixed-strings '**The admission list is closed.**' personal/CLAUDE.md; then
-                  printf 'the personal composition still carries the base Comments topic\n' >&2
+          personalGuide = checkWithoutFaults {
+            faults = [
+              {
+                found = builtins.hasAttr overlayCommentsReplacementPath (homeFiles defaultConfiguration);
+                message = "claudeHome.personal.enable = false still writes ~/${overlayCommentsReplacementPath}.";
+              }
+              {
+                found = builtins.hasAttr overlayRustRulePath (homeFiles defaultConfiguration);
+                message = "claudeHome.personal.enable = false still writes ~/${overlayRustRulePath}.";
+              }
+            ];
+            check = pkgs.runCommand "dotfiles-personal-guide" { nativeBuildInputs = [ pkgs.jq ]; } ''
+              overlay=${overlayLayer personalConfiguration}
+              bash ${./claude/bin}/compose personal ${./claude/base} "$overlay"
+              bash ${./claude/bin}/compose gated ${./claude/base} ${overlayLayer personalGatedConfiguration}
+              instructions="$(cat personal/CLAUDE.md)"
+
+              comments_topic="$(cat personal/topics/comments.md)"
+              [ "$comments_topic" = "$(cat "$overlay/replacements/comments.md")" ]
+              [[ "$instructions" == *"$comments_topic"* ]]
+              grep --quiet --fixed-strings '**Source carries two kinds of comment and no other.**' personal/CLAUDE.md
+              if grep --quiet --fixed-strings '**The admission list is closed.**' personal/CLAUDE.md; then
+                printf 'the personal composition still carries the base Comments topic\n' >&2
+                exit 1
+              fi
+              jq --exit-status '.topics[] | select(.name == "comments") | .layers == ["overlay"]' personal/manifest.json
+
+              git_topic="$(cat ${./claude/base/guide/git.md})"$'\n\n'"$(cat "$overlay/guide/git.md")"
+              [ "$(cat personal/topics/git.md)" = "$git_topic" ]
+              [[ "$instructions" == *"$git_topic"* ]]
+              trailer_rule='**A commit in a repository holding a Histra store carries the trailers'
+              grep --quiet --fixed-strings "$trailer_rule" personal/topics/git.md
+              if grep --quiet --fixed-strings '**Merging is gated on my go-ahead' personal/topics/git.md; then
+                printf 'the personal composition carries the merge gate it turns off\n' >&2
+                exit 1
+              fi
+              grep --quiet --fixed-strings "$trailer_rule" gated/topics/git.md
+              grep --quiet --fixed-strings '**Merging is gated on my go-ahead' gated/topics/git.md
+
+              rust_rule=personal/rules/overlay/rust/comments.md
+              cmp "$rust_rule" "$overlay/rules/rust/comments.md"
+              [ "$(head --lines=1 "$rust_rule")" = "---" ]
+              grep --quiet --line-regexp --fixed-strings '  - "**/*.rs"' "$rust_rule"
+              grep --quiet --fixed-strings '#[expect(lint, reason = "…")]' "$rust_rule"
+
+              machines_topic="$(cat personal/topics/machines.md)"
+              [ "$machines_topic" = "$(cat "$overlay/guide/machines.md")" ]
+              [[ "$instructions" == *"$machines_topic"* ]]
+              machines_rule='checked out at `/opt/homelab`'
+              grep --quiet --fixed-strings -- "$machines_rule" personal/topics/machines.md
+              jq --exit-status '.topics[] | select(.name == "machines") | .layers == ["overlay"]' personal/manifest.json
+
+              bash ${./claude/bin}/compose impersonal ${./claude/base} ${overlayLayer defaultConfiguration}
+              if [ -e impersonal/topics/machines.md ]; then
+                printf 'claudeHome.personal.enable = false composes the Machines topic\n' >&2
+                exit 1
+              fi
+              personal_bullets="$(cat "$overlay/guide/git.md" "$overlay/guide/machines.md" "$overlay/replacements/comments.md" "$rust_rule" | grep --extended-regexp '^- \*\*')"
+              grep --quiet --fixed-strings -- "$trailer_rule" <<< "$personal_bullets"
+              grep --quiet --fixed-strings -- "$machines_rule" <<< "$personal_bullets"
+              while IFS= read -r bullet; do
+                if grep --quiet --recursive --fixed-strings -- "$bullet" impersonal; then
+                  printf 'claudeHome.personal.enable = false composes the personal overlay line %s into the guide\n' "$bullet" >&2
                   exit 1
                 fi
-                jq --exit-status '.topics[] | select(.name == "comments") | .layers == ["overlay"]' personal/manifest.json
+              done <<< "$personal_bullets"
+              touch $out
+            '';
+          };
 
-                git_topic="$(cat ${./claude/base/guide/git.md})"$'\n\n'"$(cat "$overlay/guide/git.md")"
-                [ "$(cat personal/topics/git.md)" = "$git_topic" ]
-                [[ "$instructions" == *"$git_topic"* ]]
-                trailer_rule='**A commit in a repository holding a Histra store carries the trailers'
-                grep --quiet --fixed-strings "$trailer_rule" personal/topics/git.md
-                if grep --quiet --fixed-strings '**Merging is gated on my go-ahead' personal/topics/git.md; then
-                  printf 'the personal composition carries the merge gate it turns off\n' >&2
-                  exit 1
-                fi
-                grep --quiet --fixed-strings "$trailer_rule" gated/topics/git.md
-                grep --quiet --fixed-strings '**Merging is gated on my go-ahead' gated/topics/git.md
+          mergeApproval = checkWithoutFaults {
+            faults = [
+              {
+                found = builtins.hasAttr overlayGitGuidePath (homeFiles mergeApprovalOffConfiguration);
+                message = "claudeHome.mergeApproval.enable = false still writes ~/${overlayGitGuidePath}.";
+              }
+            ];
+            check = pkgs.runCommand "dotfiles-merge-approval" { nativeBuildInputs = [ pkgs.jq ]; } ''
+              gated_overlay=${overlayLayer defaultConfiguration}
+              bash ${./claude/bin}/compose gated ${./claude/base} "$gated_overlay"
+              bash ${./claude/bin}/compose ungated ${./claude/base} ${overlayLayer mergeApprovalOffConfiguration}
 
-                rust_rule=personal/rules/overlay/rust/comments.md
-                cmp "$rust_rule" "$overlay/rules/rust/comments.md"
-                [ "$(head --lines=1 "$rust_rule")" = "---" ]
-                grep --quiet --line-regexp --fixed-strings '  - "**/*.rs"' "$rust_rule"
-                grep --quiet --fixed-strings '#[expect(lint, reason = "…")]' "$rust_rule"
+              gated_topic="$(cat ${./claude/base/guide/git.md})"$'\n\n'"$(cat "$gated_overlay/guide/git.md")"
+              [ "$(cat gated/topics/git.md)" = "$gated_topic" ]
+              grep --quiet --fixed-strings '**Merging is gated on my go-ahead, every time.**' gated/topics/git.md
+              jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' gated/settings.json
 
-                machines_topic="$(cat personal/topics/machines.md)"
-                [ "$machines_topic" = "$(cat "$overlay/guide/machines.md")" ]
-                [[ "$instructions" == *"$machines_topic"* ]]
-                machines_rule='checked out at `/opt/homelab`'
-                grep --quiet --fixed-strings -- "$machines_rule" personal/topics/machines.md
-                jq --exit-status '.topics[] | select(.name == "machines") | .layers == ["overlay"]' personal/manifest.json
+              if grep --quiet --extended-regexp '^- \*\*[^*]*[Mm]erg' ungated/topics/git.md; then
+                printf 'the ungated composition still carries a bullet leading with merging\n' >&2
+                exit 1
+              fi
+              jq --exit-status '[.permissions.ask[] | select(contains("gh pr merge"))] == []' ungated/settings.json
+              touch $out
+            '';
+          };
 
-                bash ${./claude/bin}/compose impersonal ${./claude/base} ${overlayLayer self.homeManagerModules.default}
-                if [ -e impersonal/topics/machines.md ]; then
-                  printf 'claudeHome.personal.enable = false composes the Machines topic\n' >&2
-                  exit 1
-                fi
-                personal_bullets="$(cat "$overlay/guide/git.md" "$overlay/guide/machines.md" "$overlay/replacements/comments.md" "$rust_rule" | grep --extended-regexp '^- \*\*')"
-                grep --quiet --fixed-strings -- "$trailer_rule" <<< "$personal_bullets"
-                grep --quiet --fixed-strings -- "$machines_rule" <<< "$personal_bullets"
-                while IFS= read -r bullet; do
-                  if grep --quiet --recursive --fixed-strings -- "$bullet" impersonal; then
-                    printf 'claudeHome.personal.enable = false composes the personal overlay line %s into the guide\n' "$bullet" >&2
-                    exit 1
-                  fi
-                done <<< "$personal_bullets"
-                touch $out
-              '';
+          overlayReplacement = checkWithoutFaults {
+            faults = [
+              {
+                found =
+                  !(builtins.hasAttr overlayCommentsReplacementPath (homeFiles commentsReplacedConfiguration));
+                message = "claudeHome.overlay.replacements.comments does not write ~/${overlayCommentsReplacementPath}.";
+              }
+            ];
+            check = pkgs.runCommand "dotfiles-overlay-replacement" { nativeBuildInputs = [ pkgs.jq ]; } ''
+              overlay=${overlayLayer commentsReplacedConfiguration}
+              bash ${./claude/bin}/compose composed ${./claude/base} "$overlay"
 
-          # The merge gate is the overlay's alone: the base layer composed with
-          # the overlay the default module links carries the go-ahead rule at the
-          # end of the Git topic and its ask entry, and composed with the overlay
-          # of a machine that turns the option off carries no bullet leading with
-          # merging and no ask entry naming gh pr merge.
-          mergeApproval =
-            if builtins.hasAttr overlayGitGuidePath (homeFiles mergeApprovalOffModule) then
-              throw "claudeHome.mergeApproval.enable = false still writes ~/${overlayGitGuidePath}."
-            else
-              pkgs.runCommand "dotfiles-merge-approval" { nativeBuildInputs = [ pkgs.jq ]; } ''
-                gated_overlay=${overlayLayer self.homeManagerModules.default}
-                bash ${./claude/bin}/compose gated ${./claude/base} "$gated_overlay"
-                bash ${./claude/bin}/compose ungated ${./claude/base} ${overlayLayer mergeApprovalOffModule}
+              [ "$(cat composed/topics/comments.md)" = "$(cat "$overlay/replacements/comments.md")" ]
+              jq --exit-status '.topics[] | select(.name == "comments") | .layers == ["overlay"]' composed/manifest.json
+              jq --exit-status '.topics[] | select(.name == "comments") | .replacements | map(.layer) == ["overlay"]' composed/manifest.json
+              touch $out
+            '';
+          };
 
-                gated_topic="$(cat ${./claude/base/guide/git.md})"$'\n\n'"$(cat "$gated_overlay/guide/git.md")"
-                [ "$(cat gated/topics/git.md)" = "$gated_topic" ]
-                grep --quiet --fixed-strings '**Merging is gated on my go-ahead, every time.**' gated/topics/git.md
-                jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' gated/settings.json
+          overlayRefusals = checkWithoutFaults {
+            faults = [
+              {
+                found = rejectedAccepted != [ ];
+                message = "The module refuses the accepted side of ${builtins.concatStringsSep ", " rejectedAccepted}.";
+              }
+              {
+                found = acceptedRefused != [ ];
+                message = "The module accepts ${builtins.concatStringsSep ", " acceptedRefused}.";
+              }
+            ];
+            check = passed "dotfiles-overlay-refusals";
+          };
 
-                if grep --quiet --extended-regexp '^- \*\*[^*]*[Mm]erg' ungated/topics/git.md; then
-                  printf 'the ungated composition still carries a bullet leading with merging\n' >&2
-                  exit 1
-                fi
-                jq --exit-status '[.permissions.ask[] | select(contains("gh pr merge"))] == []' ungated/settings.json
-                touch $out
-              '';
+          pluginTools = checkWithoutFaults {
+            faults = [
+              {
+                found = pluginsWithoutTools != [ ];
+                message = "claude/base/settings.json enables ${builtins.concatStringsSep ", " pluginsWithoutTools}, which plugin-tools.nix carries no binary for.";
+              }
+            ];
+            check = pluginToolsConfiguration.activationPackage;
+          };
 
-          # A replacement the module writes composes in place of the base's
-          # topic, and the manifest records it as the overlay's.
-          overlayReplacement =
-            if !(builtins.hasAttr overlayCommentsReplacementPath (homeFiles commentsReplacedModule)) then
-              throw "claudeHome.overlay.replacements.comments does not write ~/${overlayCommentsReplacementPath}."
-            else
-              pkgs.runCommand "dotfiles-overlay-replacement" { nativeBuildInputs = [ pkgs.jq ]; } ''
-                overlay=${overlayLayer commentsReplacedModule}
-                bash ${./claude/bin}/compose composed ${./claude/base} "$overlay"
-
-                [ "$(cat composed/topics/comments.md)" = "$(cat "$overlay/replacements/comments.md")" ]
-                jq --exit-status '.topics[] | select(.name == "comments") | .layers == ["overlay"]' composed/manifest.json
-                jq --exit-status '.topics[] | select(.name == "comments") | .replacements | map(.layer) == ["overlay"]' composed/manifest.json
-                touch $out
-              '';
-
-          overlayRefusals =
-            if rejectedAccepted != [ ] then
-              throw "The module refuses the accepted side of ${builtins.concatStringsSep ", " rejectedAccepted}."
-            else if acceptedRefused != [ ] then
-              throw "The module accepts ${builtins.concatStringsSep ", " acceptedRefused}."
-            else
-              pkgs.runCommand "dotfiles-overlay-refusals" { } "touch $out";
-
-          # The plugin tools are imported alone by a configuration that composes
-          # ~/.claude itself, so they build without the default module, and a
-          # plugin the base layer enables with no binary among them fails here.
-          pluginTools =
-            if pluginsWithoutTools == [ ] then
-              activationPackage self.homeManagerModules.pluginTools
-            else
-              throw "claude/base/settings.json enables ${builtins.concatStringsSep ", " pluginsWithoutTools}, which plugin-tools.nix carries no binary for.";
-
-          # A plugin whose binary this flake pins installs from its marketplace at
-          # the tag that released that binary, so the skills and hooks it ships
-          # describe the binary installed beside them.
-          pluginRefs =
-            if pluginRefMismatches system == [ ] then
-              pkgs.runCommand "dotfiles-plugin-refs" { } "touch $out"
-            else
-              throw "claude/base/settings.json installs ${builtins.concatStringsSep ", " (pluginRefMismatches system)}.";
+          pluginRefs = checkWithoutFaults {
+            faults = [
+              {
+                found = refMismatches != [ ];
+                message = "claude/base/settings.json installs ${builtins.concatStringsSep ", " refMismatches}.";
+              }
+            ];
+            check = passed "dotfiles-plugin-refs";
+          };
 
           # The scripts start with `#!/usr/bin/env bash`, which the build
           # sandbox lacks, so the suite runs against a copy with its
@@ -438,13 +461,10 @@
               '';
 
           format = pkgs.runCommand "dotfiles-format" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
-            nixfmt --check ${self}/*.nix
+            find ${self} -type f -name '*.nix' -exec nixfmt --check {} +
             touch $out
           '';
 
-          # Claude Code's own check of the marketplace and the plugin it offers,
-          # with warnings failing it. Claude Code writes state under HOME, which
-          # the sandbox leaves unwritable.
           plugin = tools.runCommand "dotfiles-plugin" { nativeBuildInputs = [ tools.claude-code ]; } ''
             export HOME=$TMPDIR
             claude plugin validate --strict ${self}
