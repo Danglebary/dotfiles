@@ -40,7 +40,7 @@ const IDENTITY_FAILURE_OPENING = 'dotfiles did not run this call, because its id
 const IDENTITY_RULE =
   'Send nothing that identifies the user to an outside service: remove the address, and where a service asks for contact details, such as in a User-Agent, name the project alone.'
 const PUSH_RULE =
-  'A command that can push runs only where each push in it is a `git push` in literal words that names its branch wherever it forces, deletes, or prunes, run directly or through `timeout`, `nice`, `nohup`, `env`, `command`, or `nix develop --command`, no shell or interpreter in it runs text naming push, and none force-updates or deletes main or master. History pushed to main or master is fixed: correct it with a new commit on top and push that without force.'
+  'A command that can push runs only where each push in it is a `git push` in literal words that names its branch wherever it forces, deletes, or prunes, run directly or through `timeout`, `nice`, `nohup`, `env`, `command`, `exec`, `nix develop --command`, or `nix shell --command`, no shell or interpreter in it runs text naming push, and none force-updates or deletes main or master. History pushed to main or master is fixed: correct it with a new commit on top and push that without force.'
 const ANCESTOR_FAILURE_OPENING =
   'dotfiles did not run this command, because its guard on process lookups matching their own shells failed'
 const ANCESTOR_TOAST_OPENING = 'dotfiles: the ancestor guard refuses process lookups without knowing pgrep offers -A, because'

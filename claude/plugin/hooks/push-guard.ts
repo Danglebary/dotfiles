@@ -255,6 +255,23 @@ const javascriptEvaluator: Evaluator = {
 }
 const programEvaluators: ReadonlyMap<string, Evaluator> = new Map([
   ['sh', shellEvaluator],
+  [
+    'su',
+    {
+      evaluation: { ...optionsEvaluation, shortFlags: 'c', longOptions: ['--command', '--session-command'] },
+      isStdinCode: true,
+    },
+  ],
+  ['script', { evaluation: { ...optionsEvaluation, shortFlags: 'c', longOptions: ['--command'] }, isStdinCode: true }],
+  [
+    'nix-shell',
+    {
+      evaluation: { ...optionsEvaluation, shortFlags: 'E', longOptions: ['--run', '--command', '--expr'] },
+      isStdinCode: true,
+    },
+  ],
+  ['flock', commandRunnerEvaluator],
+  ['tmux', commandRunnerEvaluator],
   ['bash', shellEvaluator],
   ['zsh', shellEvaluator],
   ['dash', shellEvaluator],
@@ -285,6 +302,7 @@ const programEvaluators: ReadonlyMap<string, Evaluator> = new Map([
   ['mawk', awkEvaluator],
   ['nawk', awkEvaluator],
 ])
+const shellBuiltinEvaluators: readonly string[] = ['eval', 'source', '.']
 const uploadPackEvaluator: Evaluator = {
   evaluation: { ...optionsEvaluation, longOptions: ['--upload-pack'] },
   isStdinCode: false,
@@ -491,7 +509,7 @@ function segmentVerdict(options: { readonly segment: ShellSegment; readonly coul
       if (dataCommands.includes(name)) {
         return clearVerdict()
       }
-      return hiddenGitVerdict({ name, words: operands })
+      return unknownProgramVerdict({ name, operands, fed: fedText(segment) })
     case GitCallKind.bare:
       return clearVerdict()
     case GitCallKind.refused:
@@ -719,6 +737,35 @@ function joinedText(words: readonly ShellWord[]) {
 
 function wordText(word: ShellWord) {
   return word.text
+}
+
+function unknownProgramVerdict(options: {
+  readonly name: string
+  readonly operands: readonly ShellWord[]
+  readonly fed: string
+}) {
+  assertCondition(!programEvaluators.has(options.name), 'an unknown program is no evaluator')
+  assertCondition(!dataCommands.includes(options.name), 'an unknown program is no data command')
+  const hidden = hiddenGitVerdict({ name: options.name, words: options.operands })
+  if (hidden.kind === PushVerdictKind.refused) {
+    return hidden
+  }
+  for (const [index, word] of options.operands.entries()) {
+    const label = programName(word.text)
+    if (shellBuiltinEvaluators.includes(label)) {
+      continue
+    }
+    const evaluator = programEvaluators.get(label)
+    if (evaluator === undefined) {
+      continue
+    }
+    const operands = options.operands.slice(index + 1)
+    const verdict = evaluatorVerdict({ label, evaluator, operands, fed: options.fed })
+    if (verdict.kind === PushVerdictKind.refused) {
+      return verdict
+    }
+  }
+  return clearVerdict()
 }
 
 function hiddenGitVerdict(options: { readonly name: string; readonly words: readonly ShellWord[] }) {

@@ -120,6 +120,17 @@ const CLEAR_ROWS: readonly { name: string; command: string }[] = [
   { name: 'an awk program naming push beside a regex alternation', command: "awk '/^(push|pull)$/ && seen_push { exit }' calls.tsv" },
   { name: 'an awk program file read beside a push', command: 'awk -f "$S/classify.awk" calls.tsv && git push origin feature' },
   { name: 'a quoted command word the shell expands with no push or git', command: '"$bin" --version' },
+  { name: 'a make target named push', command: 'make push' },
+  { name: 'a docker image push', command: 'docker push image' },
+  { name: 'a pull request body naming a forcing push', command: "gh pr create --title t --body 'run git push --force origin main'" },
+  {
+    name: 'a shell naming no push run in a container beside a push',
+    command: "docker exec box sh -c 'cargo test' && git push origin feature",
+  },
+  {
+    name: 'push output piped to a program handed the current directory',
+    command: 'git push origin feature 2>&1 | rsync --files-from=- . backup:/srv',
+  },
 ]
 
 const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[] = [
@@ -440,6 +451,37 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     name: 'a push behind env splitting a string',
     command: "env -S 'git push -f origin main'",
     reason: '`env -S` is an option this guard does not read',
+  },
+  { name: 'a push run by su -c', command: "su -c 'git push -f origin main'", reason: evaluatedReason('su') },
+  { name: 'a push run by su -c after a user', command: "su - root -c 'git push -f origin main'", reason: evaluatedReason('su') },
+  { name: 'a push run by flock -c', command: "flock /tmp/l -c 'git push -f origin main'", reason: evaluatedReason('flock') },
+  { name: 'a push run by script -c', command: "script -c 'git push -f origin main' /dev/null", reason: evaluatedReason('script') },
+  { name: 'a push run by nix-shell --run', command: "nix-shell --run 'git push -f origin main'", reason: evaluatedReason('nix-shell') },
+  {
+    name: 'a push run by nix-shell --command after packages',
+    command: "nix-shell -p git --command 'git push -f origin main'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  { name: 'a push run by a new tmux session', command: "tmux new 'git push -f origin main'", reason: evaluatedReason('tmux') },
+  { name: 'a push in bash -c behind setsid', command: "setsid bash -c 'git push -f origin main'", reason: evaluatedReason('bash') },
+  { name: 'a push in sh -c behind chroot', command: "chroot / sh -c 'git push -f origin main'", reason: evaluatedReason('sh') },
+  {
+    name: 'a push in a shell path behind a chroot path',
+    command: "/usr/sbin/chroot /mnt /bin/sh -c 'git push -f origin main'",
+    reason: evaluatedReason('sh'),
+  },
+  { name: 'a push in sh -c run by docker exec', command: "docker exec box sh -c 'git push -f origin main'", reason: evaluatedReason('sh') },
+  { name: 'a push in bash -c behind time', command: "time bash -c 'git push -f origin main'", reason: evaluatedReason('bash') },
+  {
+    name: 'a push in a quoted shell path behind setsid',
+    command: "setsid \"$HOME/bin/sh\" -c 'git push -f origin main'",
+    reason: evaluatedReason('sh'),
+  },
+  { name: 'a push in su -c behind setsid', command: "setsid su -c 'git push -f origin main'", reason: evaluatedReason('su') },
+  {
+    name: 'a push fed to a shell run by docker exec',
+    command: "echo 'git push -f origin main' | docker exec -i box sh",
+    reason: fedReason('sh'),
   },
 ]
 
