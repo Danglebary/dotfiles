@@ -328,6 +328,11 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     reason: evaluatedReason('deno'),
   },
   {
+    name: 'a push run by node --eval after an option the guard does not know',
+    command: "node --frobnicate --eval 'require(\"child_process\").execSync(\"git push -f origin main\")'",
+    reason: evaluatedReason('node'),
+  },
+  {
     name: 'a push run by bun --eval',
     command: "bun --eval 'Bun.spawn([\"git\", \"push\", \"-f\", \"origin\", \"main\"])'",
     reason: evaluatedReason('bun'),
@@ -339,6 +344,21 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
   { name: 'a push run by the sed e command', command: "sed '1e git push -f origin main' notes.md", reason: evaluatedReason('sed') },
   { name: 'a push fed to the sed e command', command: "echo 'git push -f origin main' | sed e", reason: evaluatedReason('sed') },
   { name: 'a push run by a sed script file', command: 'git push origin feature | sed -f script.sed', reason: evaluatedReason('sed') },
+  {
+    name: 'a push run by the sed e command after a valued long option',
+    command: "sed --line-length 5 '1e git push --force origin main' notes.txt",
+    reason: evaluatedReason('sed'),
+  },
+  {
+    name: 'a push run by the sed e command after an abbreviated long option',
+    command: "sed --line-len 5 '1e git push --force origin main' notes.txt",
+    reason: evaluatedReason('sed'),
+  },
+  {
+    name: 'a push run by the sed e command after a long option sed does not offer',
+    command: "sed --frobnicate 5 '1e git push --force origin main' notes.txt",
+    reason: evaluatedReason('sed'),
+  },
   { name: 'a push run by awk system', command: "awk 'BEGIN { system(\"git push -f origin main\") }'", reason: evaluatedReason('awk') },
   { name: 'a push piped by awk into sh', command: "echo 'git push -f origin main' | awk '{ print | \"sh\" }'", reason: evaluatedReason('awk') },
   {

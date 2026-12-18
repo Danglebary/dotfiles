@@ -1,4 +1,5 @@
 import { assertCondition, unreachable } from './assert'
+import { isOptionWord, OptionItemKind, optionBody, optionReading, optionTable } from './command-options'
 import type { ShellSegment, ShellWord } from './shell-words'
 import { programName, ShellReadingKind, shellReading } from './shell-words'
 
@@ -7,12 +8,6 @@ const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/
 const SIGNAL_NUMBER_PATTERN = /^[0-9]+$/
 const REAL_TIME_SIGNAL_PATTERN = /^RTM(?:IN|AX)(?:[+-][0-9]+)?$/
 const KILL_PROGRAM = 'pkill'
-const OPTION_PREFIX = '-'
-const LONG_OPTION_PREFIX = '--'
-const OPTION_END = '--'
-const VALUE_SEPARATOR = '='
-const ANCESTORS_FLAG = 'A'
-const ANCESTORS_OPTION = 'ignore-ancestors'
 const ANCESTORS_HELP_TEXT = '--ignore-ancestors'
 const SIGNAL_PREFIX = 'SIG'
 const READING_COUNT_MAX = 64
@@ -20,68 +15,80 @@ const READING_DEPTH_MAX = 8
 const PIPELINE_LENGTH_MAX = 4096
 
 const lookupPrograms: readonly string[] = ['pgrep', 'pkill', 'pidwait']
-const valuedFlags: readonly string[] = ['d', 'g', 'G', 'O', 'p', 'P', 's', 't', 'u', 'U', 'F', 'r', 'q']
-const informationFlags: readonly string[] = ['h', 'V']
-const longOptionNames: readonly string[] = [
-  'cgroup',
-  'count',
-  'delimiter',
-  'echo',
-  'env',
-  'euid',
-  'exact',
-  'full',
-  'group',
-  'help',
-  'ignore-ancestors',
-  'ignore-case',
-  'inverse',
-  'lightweight',
-  'list-full',
-  'list-name',
-  'logpidfile',
-  'mrelease',
-  'newest',
-  'ns',
-  'nslist',
-  'oldest',
-  'older',
-  'parent',
-  'pgroup',
-  'pid',
-  'pidfile',
-  'queue',
-  'quiet',
-  'require-handler',
-  'runstates',
-  'session',
-  'shell-quote',
-  'signal',
-  'terminal',
-  'uid',
-  'version',
-]
-const valuedLongOptions: readonly string[] = [
-  'cgroup',
-  'delimiter',
-  'env',
-  'euid',
-  'group',
-  'ns',
-  'nslist',
-  'older',
-  'parent',
-  'pgroup',
-  'pid',
-  'pidfile',
-  'queue',
-  'runstates',
-  'session',
-  'signal',
-  'terminal',
-  'uid',
-]
-const informationOptions: readonly string[] = ['help', 'version']
+const ancestorsOptions: readonly string[] = ['-A', '--ignore-ancestors']
+const informationOptions: readonly string[] = ['-h', '--help', '-V', '--version']
+const lookupTable = optionTable({
+  flags: [
+    ...ancestorsOptions,
+    ...informationOptions,
+    '-a',
+    '--list-full',
+    '-c',
+    '--count',
+    '-e',
+    '--echo',
+    '-f',
+    '--full',
+    '-H',
+    '--require-handler',
+    '-i',
+    '--ignore-case',
+    '-l',
+    '--list-name',
+    '-L',
+    '--logpidfile',
+    '-m',
+    '--mrelease',
+    '-n',
+    '--newest',
+    '-o',
+    '--oldest',
+    '-Q',
+    '--shell-quote',
+    '--quiet',
+    '-v',
+    '--inverse',
+    '-w',
+    '--lightweight',
+    '-x',
+    '--exact',
+  ],
+  required: [
+    '-d',
+    '--delimiter',
+    '-F',
+    '--pidfile',
+    '-g',
+    '--pgroup',
+    '-G',
+    '--group',
+    '-O',
+    '--older',
+    '-p',
+    '--pid',
+    '-P',
+    '--parent',
+    '-q',
+    '--queue',
+    '-r',
+    '--runstates',
+    '-s',
+    '--session',
+    '-t',
+    '--terminal',
+    '-u',
+    '--euid',
+    '-U',
+    '--uid',
+    '--cgroup',
+    '--env',
+    '--ns',
+    '--nslist',
+    '--signal',
+  ],
+  optional: [],
+  isInterleaved: true,
+})
 const signalNames: readonly string[] = [
   'ABRT',
   'ALRM',
@@ -184,34 +191,6 @@ export type AncestorGuardFailureVerdictKind =
   (typeof AncestorGuardFailureVerdictKind)[keyof typeof AncestorGuardFailureVerdictKind]
 
 export type AncestorGuardFailureVerdict = { readonly kind: AncestorGuardFailureVerdictKind }
-
-const OptionReadingKind = {
-  ancestorsSpared: 'ancestorsSpared',
-  valueFollowing: 'valueFollowing',
-  plain: 'plain',
-} as const
-type OptionReadingKind = (typeof OptionReadingKind)[keyof typeof OptionReadingKind]
-
-type OptionReading = { readonly kind: OptionReadingKind }
-
-const LongOptionResolutionKind = {
-  resolved: 'resolved',
-  unresolved: 'unresolved',
-} as const
-type LongOptionResolutionKind = (typeof LongOptionResolutionKind)[keyof typeof LongOptionResolutionKind]
-
-type LongOptionResolutionPayloads = {
-  [LongOptionResolutionKind.resolved]: { readonly name: string }
-  [LongOptionResolutionKind.unresolved]: Record<never, never>
-}
-
-type LongOptionResolutionMember<K extends LongOptionResolutionKind> = {
-  readonly kind: K
-} & LongOptionResolutionPayloads[K]
-
-type LongOptionResolution = {
-  [K in LongOptionResolutionKind]: LongOptionResolutionMember<K>
-}[LongOptionResolutionKind]
 
 type PendingText = { readonly text: string; readonly depth: number }
 
@@ -340,54 +319,54 @@ function isEvaluatingWord(word: ShellWord) {
 }
 
 function matchesAncestors(options: { readonly program: string; readonly operands: readonly ShellWord[] }) {
-  const operands = options.operands
-  let isSignalTaken = options.program !== KILL_PROGRAM
-  let index = 0
-  while (index < operands.length) {
-    const word = operands[index]
-    assertCondition(word !== undefined, 'an operand stands at every index below the length')
-    index += 1
-    if (word.text === OPTION_END) {
-      return true
-    }
-    if (!isOptionWord(word)) {
-      continue
-    }
-    if (!isSignalTaken) {
-      if (isSignalOption(word.text)) {
-        isSignalTaken = true
-        continue
-      }
-    }
-    const reading = optionReading(word.text)
-    switch (reading.kind) {
-      case OptionReadingKind.ancestorsSpared:
-        return false
-      case OptionReadingKind.valueFollowing:
-        index += 1
+  const words = lookupWords(options)
+  const reading = optionReading({ words, table: lookupTable })
+  for (const item of reading.items) {
+    switch (item.kind) {
+      case OptionItemKind.operand:
         break
-      case OptionReadingKind.plain:
+      case OptionItemKind.option:
+        if (ancestorsOptions.includes(item.name)) {
+          return false
+        }
+        if (informationOptions.includes(item.name)) {
+          return false
+        }
         break
       default:
-        reading.kind satisfies never
-        return unreachable(reading.kind)
+        item satisfies never
+        return unreachable(item)
     }
   }
   return true
 }
 
-function isOptionWord(word: ShellWord) {
+function lookupWords(options: { readonly program: string; readonly operands: readonly ShellWord[] }) {
+  const texts = Array.from(options.operands, wordText)
+  if (options.program !== KILL_PROGRAM) {
+    return texts
+  }
+  const signalIndex = options.operands.findIndex(isSignalWord)
+  if (signalIndex < 0) {
+    return texts
+  }
+  const unsignaled = texts.filter((_text, index) => index !== signalIndex)
+  assertCondition(unsignaled.length === texts.length - 1, 'one signal word leaves the lookup words')
+  return unsignaled
+}
+
+function wordText(word: ShellWord) {
+  return word.text
+}
+
+function isSignalWord(word: ShellWord) {
   if (!word.isLiteral) {
     return false
   }
-  if (!word.text.startsWith(OPTION_PREFIX)) {
+  if (!isOptionWord(word.text)) {
     return false
   }
-  return word.text.length > OPTION_PREFIX.length
-}
-
-function isSignalOption(text: string) {
-  const written = text.slice(OPTION_PREFIX.length).toUpperCase()
+  const written = optionBody(word.text).toUpperCase()
   if (SIGNAL_NUMBER_PATTERN.test(written)) {
     return true
   }
@@ -399,90 +378,6 @@ function isSignalOption(text: string) {
     return true
   }
   return REAL_TIME_SIGNAL_PATTERN.test(name)
-}
-
-function optionReading(text: string) {
-  if (text.startsWith(LONG_OPTION_PREFIX)) {
-    return longOptionReading(text.slice(LONG_OPTION_PREFIX.length))
-  }
-  return clusterReading(text.slice(OPTION_PREFIX.length))
-}
-
-function clusterReading(cluster: string) {
-  for (let index = 0; index < cluster.length; index += 1) {
-    const flag = cluster.charAt(index)
-    if (flag === ANCESTORS_FLAG) {
-      return optionReadingOf(OptionReadingKind.ancestorsSpared)
-    }
-    if (informationFlags.includes(flag)) {
-      return optionReadingOf(OptionReadingKind.ancestorsSpared)
-    }
-    if (valuedFlags.includes(flag)) {
-      const isValueAttached = index < cluster.length - 1
-      if (isValueAttached) {
-        return optionReadingOf(OptionReadingKind.plain)
-      }
-      return optionReadingOf(OptionReadingKind.valueFollowing)
-    }
-  }
-  return optionReadingOf(OptionReadingKind.plain)
-}
-
-function longOptionReading(body: string) {
-  const separatorIndex = body.indexOf(VALUE_SEPARATOR)
-  const isValueAttached = separatorIndex >= 0
-  let written = body
-  if (isValueAttached) {
-    written = body.slice(0, separatorIndex)
-  }
-  const resolution = longOptionResolution(written)
-  switch (resolution.kind) {
-    case LongOptionResolutionKind.unresolved:
-      return optionReadingOf(OptionReadingKind.plain)
-    case LongOptionResolutionKind.resolved:
-      break
-    default:
-      resolution satisfies never
-      return unreachable(resolution)
-  }
-  if (resolution.name === ANCESTORS_OPTION) {
-    return optionReadingOf(OptionReadingKind.ancestorsSpared)
-  }
-  if (informationOptions.includes(resolution.name)) {
-    return optionReadingOf(OptionReadingKind.ancestorsSpared)
-  }
-  if (valuedLongOptions.includes(resolution.name)) {
-    if (!isValueAttached) {
-      return optionReadingOf(OptionReadingKind.valueFollowing)
-    }
-  }
-  return optionReadingOf(OptionReadingKind.plain)
-}
-
-function longOptionResolution(written: string) {
-  if (longOptionNames.includes(written)) {
-    const exact: LongOptionResolution = { kind: LongOptionResolutionKind.resolved, name: written }
-    return exact
-  }
-  const candidates: string[] = []
-  for (const name of longOptionNames) {
-    if (name.startsWith(written)) {
-      candidates.push(name)
-    }
-  }
-  const candidate = candidates[0]
-  if (candidates.length === 1) {
-    assertCondition(candidate !== undefined, 'a single candidate stands first')
-    const abbreviated: LongOptionResolution = { kind: LongOptionResolutionKind.resolved, name: candidate }
-    return abbreviated
-  }
-  const unresolved: LongOptionResolution = { kind: LongOptionResolutionKind.unresolved }
-  return unresolved
-}
-
-function optionReadingOf(kind: OptionReadingKind) {
-  const reading: OptionReading = { kind }
-  return reading
 }
 
 function evaluatedTexts(segment: ShellSegment) {

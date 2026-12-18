@@ -1,4 +1,16 @@
 import { assertCondition, unreachable } from './assert'
+import type { OptionItem, OptionTable } from './command-options'
+import {
+  isLongOptionWord,
+  isOptionWord,
+  OptionEndKind,
+  OptionItemKind,
+  OptionValueKind,
+  optionBody,
+  optionName,
+  optionReading,
+  optionTable,
+} from './command-options'
 import type { FilterReading } from './filter-programs'
 import { awkReading, FilterReadingKind, sedReading } from './filter-programs'
 import type { ShellSegment, ShellWord } from './shell-words'
@@ -16,16 +28,11 @@ const CONFIG_ENVIRONMENT_OPTION = '--config-env'
 const CONFIG_REASON = '`git config` sets git configuration, which can change what a push does'
 const CONFIG_SET_VERB = 'set'
 const PIPELINE_LENGTH_MAX = 4096
-const LONG_OPTION_ABBREVIATION_LENGTH_MIN = 3
 const SHELL_OPTION_UNSET_PREFIX = '+'
 const SHELL_COMMAND_FLAG = 'c'
 const QUOTING_PATTERN = /['"\\]/g
 const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/
 const WHITESPACE_PATTERN = /\s+/
-const OPTION_PREFIX = '-'
-const LONG_OPTION_PREFIX = '--'
-const OPTION_END = '--'
-const VALUE_SEPARATOR = '='
 const PATTERN_CHARACTER = '*'
 const FORCE_PREFIX = '+'
 const REFSPEC_SEPARATOR = ':'
@@ -113,46 +120,51 @@ const forcingOptions: readonly string[] = ['-f', '--force', '--force-with-lease'
 const deletingOptions: readonly string[] = ['-d', '--delete']
 const everyBranchOptions: readonly string[] = ['--all', '--branches']
 
-type OptionGrammar = {
-  readonly flags: readonly string[]
-  readonly valued: readonly string[]
-  readonly isInterleaved: boolean
-  readonly isAssigning: boolean
-}
+type Runner = { readonly table: OptionTable; readonly operandCount: number }
 
-type Runner = { readonly grammar: OptionGrammar; readonly operandCount: number }
-
-const runnerGrammar: OptionGrammar = { flags: [], valued: [], isInterleaved: false, isAssigning: false }
 const runners: ReadonlyMap<string, Runner> = new Map([
-  ['nohup', { grammar: runnerGrammar, operandCount: 0 }],
-  ['exec', { grammar: { ...runnerGrammar, flags: ['-c', '-l'], valued: ['-a'] }, operandCount: 0 }],
-  ['command', { grammar: { ...runnerGrammar, flags: ['-p', '-v', '-V'] }, operandCount: 0 }],
-  ['nice', { grammar: { ...runnerGrammar, valued: ['-n', '--adjustment'] }, operandCount: 0 }],
+  ['nohup', { table: optionTable({ flags: [], required: [], optional: [], isInterleaved: false }), operandCount: 0 }],
+  [
+    'exec',
+    { table: optionTable({ flags: ['-c', '-l'], required: ['-a'], optional: [], isInterleaved: false }), operandCount: 0 },
+  ],
+  [
+    'command',
+    { table: optionTable({ flags: ['-p', '-v', '-V'], required: [], optional: [], isInterleaved: false }), operandCount: 0 },
+  ],
+  [
+    'nice',
+    {
+      table: optionTable({ flags: [], required: ['-n', '--adjustment'], optional: [], isInterleaved: false }),
+      operandCount: 0,
+    },
+  ],
   [
     'timeout',
     {
-      grammar: {
-        ...runnerGrammar,
+      table: optionTable({
         flags: ['-v', '--verbose', '--foreground', '--preserve-status'],
-        valued: ['-s', '--signal', '-k', '--kill-after'],
-      },
+        required: ['-s', '--signal', '-k', '--kill-after'],
+        optional: [],
+        isInterleaved: false,
+      }),
       operandCount: 1,
     },
   ],
   [
     'env',
     {
-      grammar: {
-        ...runnerGrammar,
+      table: optionTable({
         flags: ['-i', '--ignore-environment'],
-        valued: ['-u', '--unset', '-C', '--chdir'],
-        isAssigning: true,
-      },
+        required: ['-u', '--unset', '-C', '--chdir'],
+        optional: [],
+        isInterleaved: false,
+      }),
       operandCount: 0,
     },
   ],
 ])
-const gitGlobalGrammar: OptionGrammar = {
+const gitGlobalTable = optionTable({
   flags: [
     '-p',
     '-P',
@@ -174,13 +186,14 @@ const gitGlobalGrammar: OptionGrammar = {
     '--man-path',
     '--info-path',
   ],
-  valued: ['-C', '--git-dir', '--work-tree', '--attr-source', ...configOptions],
+  required: ['-C', '--git-dir', '--work-tree', '--attr-source', ...configOptions],
+  optional: [],
   isInterleaved: false,
-  isAssigning: false,
-}
-const pushGrammar: OptionGrammar = {
+})
+const pushTable = optionTable({
   flags: [
-    ...forcingOptions,
+    '-f',
+    '--force',
     ...deletingOptions,
     ...everyBranchOptions,
     MIRROR_OPTION,
@@ -206,7 +219,6 @@ const pushGrammar: OptionGrammar = {
     '--no-follow-tags',
     '--atomic',
     '--no-atomic',
-    '--signed',
     '--no-signed',
     '--thin',
     '--no-thin',
@@ -215,13 +227,14 @@ const pushGrammar: OptionGrammar = {
     '-6',
     '--ipv6',
   ],
-  valued: ['-o', '--push-option', '--recurse-submodules'],
+  required: ['-o', '--push-option', '--recurse-submodules'],
+  optional: ['--force-with-lease', '--signed'],
   isInterleaved: true,
-  isAssigning: false,
-}
+})
 
 const EvaluationKind = {
   options: 'options',
+  words: 'words',
   always: 'always',
   shell: 'shell',
   sed: 'sed',
@@ -231,10 +244,10 @@ const EvaluationKind = {
 type Evaluation =
   | {
       readonly kind: typeof EvaluationKind.options
-      readonly shortFlags: string
-      readonly longOptions: readonly string[]
-      readonly words: readonly string[]
+      readonly table: OptionTable
+      readonly evaluating: readonly string[]
     }
+  | { readonly kind: typeof EvaluationKind.words; readonly words: readonly string[] }
   | { readonly kind: typeof EvaluationKind.always }
   | { readonly kind: typeof EvaluationKind.shell }
   | { readonly kind: typeof EvaluationKind.sed }
@@ -242,34 +255,341 @@ type Evaluation =
 
 type Evaluator = { readonly evaluation: Evaluation; readonly isStdinCode: boolean }
 
-const optionsEvaluation = { kind: EvaluationKind.options, shortFlags: '', longOptions: [], words: [] } as const
 const alwaysEvaluation: Evaluation = { kind: EvaluationKind.always }
 const shellEvaluator: Evaluator = { evaluation: { kind: EvaluationKind.shell }, isStdinCode: true }
 const commandRunnerEvaluator: Evaluator = { evaluation: alwaysEvaluation, isStdinCode: true }
 const sedEvaluator: Evaluator = { evaluation: { kind: EvaluationKind.sed }, isStdinCode: false }
 const awkEvaluator: Evaluator = { evaluation: { kind: EvaluationKind.awk }, isStdinCode: false }
-const pythonEvaluator: Evaluator = { evaluation: { ...optionsEvaluation, shortFlags: 'c' }, isStdinCode: true }
-const javascriptEvaluator: Evaluator = {
-  evaluation: { ...optionsEvaluation, shortFlags: 'ep', longOptions: ['--eval', '--print'] },
-  isStdinCode: true,
+const pythonEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-b',
+      '-B',
+      '-d',
+      '-E',
+      '-h',
+      '-?',
+      '--help',
+      '--help-env',
+      '--help-xoptions',
+      '--help-all',
+      '-i',
+      '-I',
+      '-O',
+      '-P',
+      '-q',
+      '-s',
+      '-S',
+      '-u',
+      '-v',
+      '-V',
+      '--version',
+      '-x',
+    ],
+    required: ['-c', '-m', '-W', '-X', '--check-hash-based-pycs'],
+    optional: [],
+    isInterleaved: false,
+  }),
+  evaluating: ['-c'],
+}
+const pythonEvaluator: Evaluator = { evaluation: pythonEvaluation, isStdinCode: true }
+const nodeEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-i',
+      '--interactive',
+      '-c',
+      '--check',
+      '-v',
+      '--version',
+      '-h',
+      '--help',
+      '--watch',
+      '--test',
+      '--enable-source-maps',
+      '--no-warnings',
+      '--no-deprecation',
+      '--trace-warnings',
+      '--trace-deprecation',
+      '--expose-gc',
+      '--experimental-strip-types',
+      '--experimental-vm-modules',
+      '--preserve-symlinks',
+      '--abort-on-uncaught-exception',
+    ],
+    required: [
+      '-e',
+      '--eval',
+      '-p',
+      '--print',
+      '-r',
+      '--require',
+      '-C',
+      '--conditions',
+      '--import',
+      '--input-type',
+      '--loader',
+      '--experimental-loader',
+      '--env-file',
+      '--max-old-space-size',
+      '--stack-size',
+      '--title',
+      '--unhandled-rejections',
+    ],
+    optional: ['--inspect', '--inspect-brk', '--inspect-wait'],
+    isInterleaved: false,
+  }),
+  evaluating: ['-e', '--eval', '-p', '--print'],
+}
+const bunEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: ['-b', '--bun', '--watch', '--hot', '--smol', '--silent', '-v', '--version', '-h', '--help', '--revision', '-i'],
+    required: ['-e', '--eval', '-p', '--print', '-r', '--preload', '--cwd', '--env-file', '-c', '--config', '--install'],
+    optional: ['--inspect', '--inspect-brk', '--inspect-wait'],
+    isInterleaved: false,
+  }),
+  evaluating: ['-e', '--eval', '-p', '--print'],
+}
+const perlEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-0',
+      '-a',
+      '-C',
+      '-c',
+      '-d',
+      '-D',
+      '-f',
+      '-F',
+      '-g',
+      '-h',
+      '-i',
+      '-l',
+      '-m',
+      '-M',
+      '-n',
+      '-p',
+      '-s',
+      '-S',
+      '-t',
+      '-T',
+      '-u',
+      '-U',
+      '-v',
+      '-V',
+      '-w',
+      '-W',
+      '-x',
+      '-X',
+    ],
+    required: ['-e', '-E', '-I'],
+    optional: [],
+    isInterleaved: false,
+  }),
+  evaluating: ['-e', '-E'],
+}
+const rubyEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-0',
+      '-a',
+      '-c',
+      '-d',
+      '--debug',
+      '-F',
+      '-h',
+      '--help',
+      '-i',
+      '-l',
+      '-n',
+      '-p',
+      '-s',
+      '-S',
+      '-v',
+      '--verbose',
+      '--version',
+      '--copyright',
+      '-w',
+      '-W',
+      '-x',
+      '--yjit',
+      '--jit',
+    ],
+    required: [
+      '-e',
+      '-E',
+      '--encoding',
+      '-C',
+      '-I',
+      '-r',
+      '--disable',
+      '--enable',
+      '--external-encoding',
+      '--internal-encoding',
+      '--backtrace-limit',
+      '--dump',
+    ],
+    optional: [],
+    isInterleaved: false,
+  }),
+  evaluating: ['-e'],
+}
+const suEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: ['-f', '--fast', '-l', '--login', '-m', '-p', '--preserve-environment', '-P', '--pty', '-h', '--help', '-V', '--version'],
+    required: ['-c', '--command', '--session-command', '-g', '--group', '-G', '--supp-group', '-s', '--shell', '-w', '--whitelist-environment'],
+    optional: [],
+    isInterleaved: true,
+  }),
+  evaluating: ['-c', '--command', '--session-command'],
+}
+const scriptEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: ['-a', '--append', '-e', '--return', '-f', '--flush', '--force', '-q', '--quiet', '-h', '--help', '-V', '--version'],
+    required: [
+      '-c',
+      '--command',
+      '-I',
+      '--log-in',
+      '-O',
+      '--log-out',
+      '-B',
+      '--log-io',
+      '-T',
+      '--log-timing',
+      '-m',
+      '--logging-format',
+      '-E',
+      '--echo',
+      '-o',
+      '--output-limit',
+    ],
+    optional: ['-t', '--timing'],
+    isInterleaved: true,
+  }),
+  evaluating: ['-c', '--command'],
+}
+const nixShellEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-p',
+      '--packages',
+      '--pure',
+      '--impure',
+      '-k',
+      '--keep-going',
+      '-K',
+      '--keep-failed',
+      '--show-trace',
+      '-v',
+      '--verbose',
+      '--quiet',
+      '-Q',
+      '--no-build-output',
+      '--fallback',
+      '--repair',
+      '--help',
+      '--version',
+    ],
+    required: ['--run', '--command', '-E', '--expr', '-A', '--attr', '-I', '--include', '-i', '--keep', '-j', '--max-jobs', '--cores'],
+    optional: [],
+    isInterleaved: true,
+  }),
+  evaluating: ['--run', '--command', '-E', '--expr'],
+}
+const manEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-d',
+      '--debug',
+      '-D',
+      '--default',
+      '-f',
+      '--whatis',
+      '-k',
+      '--apropos',
+      '-K',
+      '--global-apropos',
+      '-l',
+      '--local-file',
+      '-w',
+      '--where',
+      '-W',
+      '--where-cat',
+      '-c',
+      '--catman',
+      '-i',
+      '--ignore-case',
+      '-I',
+      '--match-case',
+      '--regex',
+      '--wildcard',
+      '--names-only',
+      '-a',
+      '--all',
+      '-u',
+      '--update',
+      '--no-subpages',
+      '-7',
+      '--ascii',
+      '--no-hyphenation',
+      '--nh',
+      '--no-justification',
+      '--nj',
+      '-t',
+      '--troff',
+      '-Z',
+      '--ditroff',
+      '-?',
+      '--help',
+      '--usage',
+      '-V',
+      '--version',
+    ],
+    required: [
+      '-P',
+      '--pager',
+      '-C',
+      '--config-file',
+      '-R',
+      '--recode',
+      '-L',
+      '--locale',
+      '-m',
+      '--systems',
+      '-M',
+      '--manpath',
+      '-S',
+      '-s',
+      '--sections',
+      '-e',
+      '--extension',
+      '-r',
+      '--prompt',
+      '-E',
+      '--encoding',
+      '-p',
+      '--preprocessor',
+    ],
+    optional: ['-H', '--html', '-T', '--troff-device', '-X', '--gxditview', '--warnings'],
+    isInterleaved: true,
+  }),
+  evaluating: ['-P', '--pager', '-H', '--html'],
 }
 const programEvaluators: ReadonlyMap<string, Evaluator> = new Map([
   ['sh', shellEvaluator],
-  [
-    'su',
-    {
-      evaluation: { ...optionsEvaluation, shortFlags: 'c', longOptions: ['--command', '--session-command'] },
-      isStdinCode: true,
-    },
-  ],
-  ['script', { evaluation: { ...optionsEvaluation, shortFlags: 'c', longOptions: ['--command'] }, isStdinCode: true }],
-  [
-    'nix-shell',
-    {
-      evaluation: { ...optionsEvaluation, shortFlags: 'E', longOptions: ['--run', '--command', '--expr'] },
-      isStdinCode: true,
-    },
-  ],
+  ['su', { evaluation: suEvaluation, isStdinCode: true }],
+  ['script', { evaluation: scriptEvaluation, isStdinCode: true }],
+  ['nix-shell', { evaluation: nixShellEvaluation, isStdinCode: true }],
   ['flock', commandRunnerEvaluator],
   ['tmux', commandRunnerEvaluator],
   ['bash', shellEvaluator],
@@ -288,13 +608,16 @@ const programEvaluators: ReadonlyMap<string, Evaluator> = new Map([
   ['xargs', commandRunnerEvaluator],
   ['python', pythonEvaluator],
   ['python3', pythonEvaluator],
-  ['node', javascriptEvaluator],
-  ['bun', javascriptEvaluator],
-  ['deno', { evaluation: { ...optionsEvaluation, words: ['eval'] }, isStdinCode: true }],
-  ['perl', { evaluation: { ...optionsEvaluation, shortFlags: 'eE' }, isStdinCode: true }],
-  ['ruby', { evaluation: { ...optionsEvaluation, shortFlags: 'e' }, isStdinCode: true }],
-  ['find', { evaluation: { ...optionsEvaluation, words: ['-exec', '-execdir', '-ok', '-okdir'] }, isStdinCode: false }],
-  ['man', { evaluation: { ...optionsEvaluation, shortFlags: 'PH', longOptions: ['--pager', '--html'] }, isStdinCode: false }],
+  ['node', { evaluation: nodeEvaluation, isStdinCode: true }],
+  ['bun', { evaluation: bunEvaluation, isStdinCode: true }],
+  ['deno', { evaluation: { kind: EvaluationKind.words, words: ['eval'] }, isStdinCode: true }],
+  ['perl', { evaluation: perlEvaluation, isStdinCode: true }],
+  ['ruby', { evaluation: rubyEvaluation, isStdinCode: true }],
+  [
+    'find',
+    { evaluation: { kind: EvaluationKind.words, words: ['-exec', '-execdir', '-ok', '-okdir'] }, isStdinCode: false },
+  ],
+  ['man', { evaluation: manEvaluation, isStdinCode: false }],
   ['sed', sedEvaluator],
   ['gsed', sedEvaluator],
   ['awk', awkEvaluator],
@@ -303,26 +626,444 @@ const programEvaluators: ReadonlyMap<string, Evaluator> = new Map([
   ['nawk', awkEvaluator],
 ])
 const shellBuiltinEvaluators: readonly string[] = ['eval', 'source', '.']
-const uploadPackEvaluator: Evaluator = {
-  evaluation: { ...optionsEvaluation, longOptions: ['--upload-pack'] },
-  isStdinCode: false,
+const rebaseEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-i',
+      '--interactive',
+      '--root',
+      '--continue',
+      '--abort',
+      '--skip',
+      '--quit',
+      '--edit-todo',
+      '--show-current-patch',
+      '--autosquash',
+      '--no-autosquash',
+      '--autostash',
+      '--no-autostash',
+      '-q',
+      '--quiet',
+      '-v',
+      '--verbose',
+      '--stat',
+      '-n',
+      '--no-stat',
+      '--keep-base',
+      '--update-refs',
+      '--no-update-refs',
+      '-m',
+      '--merge',
+      '--apply',
+      '--signoff',
+      '--no-verify',
+      '--verify',
+      '--committer-date-is-author-date',
+      '--reset-author-date',
+      '--ignore-date',
+      '--ignore-whitespace',
+      '--fork-point',
+      '--no-fork-point',
+      '--reapply-cherry-picks',
+      '--no-reapply-cherry-picks',
+      '--allow-empty-message',
+      '--no-ff',
+      '-f',
+      '--force-rebase',
+      '--rerere-autoupdate',
+      '--no-rerere-autoupdate',
+      '--keep-empty',
+      '--no-keep-empty',
+      '--no-gpg-sign',
+      '--no-rebase-merges',
+      '--reschedule-failed-exec',
+      '--no-reschedule-failed-exec',
+    ],
+    required: ['-x', '--exec', '--onto', '-s', '--strategy', '-X', '--strategy-option', '--empty', '--whitespace', '-C'],
+    optional: ['-r', '--rebase-merges', '-S', '--gpg-sign'],
+    isInterleaved: true,
+  }),
+  evaluating: ['-x', '--exec'],
+}
+const difftoolEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-d',
+      '--dir-diff',
+      '-y',
+      '--no-prompt',
+      '--prompt',
+      '--symlinks',
+      '--no-symlinks',
+      '--tool-help',
+      '-g',
+      '--gui',
+      '--no-gui',
+      '--trust-exit-code',
+      '--no-trust-exit-code',
+      '--cached',
+      '--staged',
+      '--stat',
+      '--name-only',
+      '--name-status',
+      '--no-index',
+    ],
+    required: ['-x', '--extcmd', '-t', '--tool'],
+    optional: [],
+    isInterleaved: true,
+  }),
+  evaluating: ['-x', '--extcmd'],
+}
+const grepEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '--cached',
+      '--no-index',
+      '--untracked',
+      '--exclude-standard',
+      '--no-exclude-standard',
+      '--recurse-submodules',
+      '-a',
+      '--text',
+      '--textconv',
+      '--no-textconv',
+      '-i',
+      '--ignore-case',
+      '-I',
+      '-r',
+      '--recursive',
+      '--no-recursive',
+      '-w',
+      '--word-regexp',
+      '-v',
+      '--invert-match',
+      '-h',
+      '-H',
+      '--full-name',
+      '-E',
+      '--extended-regexp',
+      '-G',
+      '--basic-regexp',
+      '-P',
+      '--perl-regexp',
+      '-F',
+      '--fixed-strings',
+      '-n',
+      '--line-number',
+      '--column',
+      '-l',
+      '--files-with-matches',
+      '--name-only',
+      '-L',
+      '--files-without-match',
+      '-z',
+      '--null',
+      '-o',
+      '--only-matching',
+      '-c',
+      '--count',
+      '--no-color',
+      '--break',
+      '--heading',
+      '-p',
+      '--show-function',
+      '-W',
+      '--function-context',
+      '--and',
+      '--or',
+      '--not',
+      '--all-match',
+      '-q',
+      '--quiet',
+    ],
+    required: [
+      '--max-depth',
+      '-e',
+      '-f',
+      '-A',
+      '--after-context',
+      '-B',
+      '--before-context',
+      '-C',
+      '--context',
+      '--threads',
+      '-m',
+      '--max-count',
+    ],
+    optional: ['-O', '--open-files-in-pager', '--color'],
+    isInterleaved: true,
+  }),
+  evaluating: ['-O', '--open-files-in-pager'],
+}
+const cloneEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-l',
+      '--local',
+      '--no-local',
+      '--no-hardlinks',
+      '-s',
+      '--shared',
+      '--dissociate',
+      '-q',
+      '--quiet',
+      '-v',
+      '--verbose',
+      '--progress',
+      '-n',
+      '--no-checkout',
+      '--bare',
+      '--sparse',
+      '--mirror',
+      '--single-branch',
+      '--no-single-branch',
+      '--tags',
+      '--no-tags',
+      '--shallow-submodules',
+      '--no-shallow-submodules',
+      '--remote-submodules',
+      '--no-remote-submodules',
+      '--also-filter-submodules',
+      '--reject-shallow',
+      '--no-reject-shallow',
+    ],
+    required: [
+      '-u',
+      '--upload-pack',
+      '--reference',
+      '--reference-if-able',
+      '-o',
+      '--origin',
+      '-b',
+      '--branch',
+      '--revision',
+      '--template',
+      '-c',
+      '--config',
+      '--depth',
+      '--shallow-since',
+      '--shallow-exclude',
+      '--separate-git-dir',
+      '-j',
+      '--jobs',
+      '--filter',
+      '--server-option',
+      '--bundle-uri',
+      '--ref-format',
+    ],
+    optional: ['--recurse-submodules', '--recursive'],
+    isInterleaved: true,
+  }),
+  evaluating: ['-u', '--upload-pack'],
+}
+const fetchEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '--all',
+      '--no-all',
+      '-a',
+      '--append',
+      '--atomic',
+      '--dry-run',
+      '--write-fetch-head',
+      '--no-write-fetch-head',
+      '-f',
+      '--force',
+      '-k',
+      '--keep',
+      '--multiple',
+      '--prefetch',
+      '-p',
+      '--prune',
+      '-P',
+      '--prune-tags',
+      '-n',
+      '--no-tags',
+      '-t',
+      '--tags',
+      '--refetch',
+      '-u',
+      '--update-head-ok',
+      '-q',
+      '--quiet',
+      '-v',
+      '--verbose',
+      '--progress',
+      '--no-progress',
+      '--unshallow',
+      '--update-shallow',
+      '--show-forced-updates',
+      '--no-show-forced-updates',
+      '-4',
+      '--ipv4',
+      '-6',
+      '--ipv6',
+      '--set-upstream',
+      '--stdin',
+      '--auto-maintenance',
+      '--no-auto-maintenance',
+      '--write-commit-graph',
+      '--no-write-commit-graph',
+      '--porcelain',
+    ],
+    required: [
+      '--upload-pack',
+      '--depth',
+      '--deepen',
+      '--shallow-since',
+      '--shallow-exclude',
+      '--negotiation-tip',
+      '--refmap',
+      '-j',
+      '--jobs',
+      '-o',
+      '--server-option',
+      '--filter',
+    ],
+    optional: ['--recurse-submodules'],
+    isInterleaved: true,
+  }),
+  evaluating: ['--upload-pack'],
+}
+const pullEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '-q',
+      '--quiet',
+      '-v',
+      '--verbose',
+      '--commit',
+      '--no-commit',
+      '-e',
+      '--edit',
+      '--no-edit',
+      '--ff',
+      '--no-ff',
+      '--ff-only',
+      '--squash',
+      '--no-squash',
+      '--verify',
+      '--no-verify',
+      '--stat',
+      '-n',
+      '--no-stat',
+      '--signoff',
+      '--no-signoff',
+      '--autostash',
+      '--no-autostash',
+      '--allow-unrelated-histories',
+      '--no-rebase',
+      '--all',
+      '-a',
+      '--append',
+      '-f',
+      '--force',
+      '-k',
+      '--keep',
+      '-p',
+      '--prune',
+      '--no-tags',
+      '-t',
+      '--tags',
+      '--progress',
+      '--no-progress',
+      '-4',
+      '--ipv4',
+      '-6',
+      '--ipv6',
+      '--set-upstream',
+      '--dry-run',
+      '--unshallow',
+      '--update-shallow',
+      '--show-forced-updates',
+      '--no-show-forced-updates',
+    ],
+    required: [
+      '--upload-pack',
+      '-s',
+      '--strategy',
+      '-X',
+      '--strategy-option',
+      '--depth',
+      '--deepen',
+      '--shallow-since',
+      '--shallow-exclude',
+      '--negotiation-tip',
+      '--refmap',
+      '-j',
+      '--jobs',
+      '-o',
+      '--server-option',
+      '--cleanup',
+    ],
+    optional: ['-r', '--rebase', '--log', '-S', '--gpg-sign', '--recurse-submodules'],
+    isInterleaved: true,
+  }),
+  evaluating: ['--upload-pack'],
+}
+const lsRemoteEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: ['-h', '--heads', '-b', '--branches', '-t', '--tags', '--refs', '-q', '--quiet', '--exit-code', '--get-url', '--symref'],
+    required: ['--upload-pack', '--sort', '-o', '--server-option'],
+    optional: [],
+    isInterleaved: true,
+  }),
+  evaluating: ['--upload-pack'],
+}
+const archiveEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: ['-l', '--list', '-v', '--verbose', '--worktree-attributes', '-0', '-1', '-2', '-3', '-4', '-5', '-6', '-7', '-8', '-9'],
+    required: ['--exec', '--remote', '--format', '--prefix', '-o', '--output', '--add-file', '--add-virtual-file', '--mtime'],
+    optional: [],
+    isInterleaved: true,
+  }),
+  evaluating: ['--exec'],
+}
+const fetchPackEvaluation: Evaluation = {
+  kind: EvaluationKind.options,
+  table: optionTable({
+    flags: [
+      '--all',
+      '--stdin',
+      '-q',
+      '--quiet',
+      '-k',
+      '--keep',
+      '--thin',
+      '--include-tag',
+      '--no-progress',
+      '--deepen-relative',
+      '--refetch',
+      '--check-self-contained-and-connected',
+      '-v',
+    ],
+    required: ['--upload-pack', '--exec', '--depth', '--shallow-since', '--shallow-exclude'],
+    optional: [],
+    isInterleaved: true,
+  }),
+  evaluating: ['--upload-pack', '--exec'],
 }
 const gitEvaluators: ReadonlyMap<string, Evaluator> = new Map([
-  ['rebase', { evaluation: { ...optionsEvaluation, shortFlags: 'x', longOptions: ['--exec'] }, isStdinCode: false }],
-  ['difftool', { evaluation: { ...optionsEvaluation, shortFlags: 'x', longOptions: ['--extcmd'] }, isStdinCode: false }],
-  ['bisect', { evaluation: { ...optionsEvaluation, words: ['run'] }, isStdinCode: false }],
+  ['rebase', { evaluation: rebaseEvaluation, isStdinCode: false }],
+  ['difftool', { evaluation: difftoolEvaluation, isStdinCode: false }],
+  ['bisect', { evaluation: { kind: EvaluationKind.words, words: ['run'] }, isStdinCode: false }],
   ['filter-branch', { evaluation: alwaysEvaluation, isStdinCode: false }],
-  ['submodule', { evaluation: { ...optionsEvaluation, words: ['foreach'] }, isStdinCode: false }],
-  [
-    'grep',
-    { evaluation: { ...optionsEvaluation, shortFlags: 'O', longOptions: ['--open-files-in-pager'] }, isStdinCode: false },
-  ],
-  ['fetch', uploadPackEvaluator],
-  ['pull', uploadPackEvaluator],
-  ['ls-remote', uploadPackEvaluator],
-  ['clone', { evaluation: { ...optionsEvaluation, shortFlags: 'u', longOptions: ['--upload-pack'] }, isStdinCode: false }],
-  ['archive', { evaluation: { ...optionsEvaluation, longOptions: ['--exec'] }, isStdinCode: false }],
-  ['fetch-pack', { evaluation: { ...optionsEvaluation, longOptions: ['--upload-pack', '--exec'] }, isStdinCode: false }],
+  ['submodule', { evaluation: { kind: EvaluationKind.words, words: ['foreach'] }, isStdinCode: false }],
+  ['grep', { evaluation: grepEvaluation, isStdinCode: false }],
+  ['fetch', { evaluation: fetchEvaluation, isStdinCode: false }],
+  ['pull', { evaluation: pullEvaluation, isStdinCode: false }],
+  ['ls-remote', { evaluation: lsRemoteEvaluation, isStdinCode: false }],
+  ['clone', { evaluation: cloneEvaluation, isStdinCode: false }],
+  ['archive', { evaluation: archiveEvaluation, isStdinCode: false }],
+  ['fetch-pack', { evaluation: fetchPackEvaluation, isStdinCode: false }],
 ])
 
 export const PushVerdictKind = {
@@ -615,6 +1356,8 @@ function evaluationReading(options: { readonly evaluation: Evaluation; readonly 
     }
     case EvaluationKind.options:
       return optionEvaluationReading({ evaluation, operands })
+    case EvaluationKind.words:
+      return wordEvaluationReading({ evaluation, operands })
     default:
       evaluation satisfies never
       return unreachable(evaluation)
@@ -627,41 +1370,89 @@ function optionEvaluationReading(options: {
 }): EvaluationReading {
   const evaluation = options.evaluation
   const operands = options.operands
+  const texts = Array.from(operands, wordText)
+  const reading = optionReading({ words: texts, table: evaluation.table })
+  const words: ShellWord[] = []
+  let isEvaluating = false
+  for (const item of reading.items) {
+    switch (item.kind) {
+      case OptionItemKind.operand:
+        break
+      case OptionItemKind.option:
+        if (evaluation.evaluating.includes(item.name)) {
+          isEvaluating = true
+          const valueWords = optionValueWords({ operands, option: item })
+          for (const word of valueWords) {
+            words.push(word)
+          }
+        }
+        break
+      default:
+        item satisfies never
+        return unreachable(item)
+    }
+  }
+  const end = reading.end
+  switch (end.kind) {
+    case OptionEndKind.complete:
+      break
+    case OptionEndKind.valueMissing:
+      if (evaluation.evaluating.includes(end.name)) {
+        isEvaluating = true
+      }
+      break
+    case OptionEndKind.unknown: {
+      isEvaluating = true
+      const following = operands.slice(end.wordIndex)
+      for (const word of following) {
+        words.push(word)
+      }
+      break
+    }
+    default:
+      end satisfies never
+      return unreachable(end)
+  }
+  if (!isEvaluating) {
+    return { kind: EvaluationReadingKind.inert }
+  }
+  return { kind: EvaluationReadingKind.evaluating, words }
+}
+
+function optionValueWords(options: {
+  readonly operands: readonly ShellWord[]
+  readonly option: Extract<OptionItem, { readonly kind: typeof OptionItemKind.option }>
+}): readonly ShellWord[] {
+  const option = options.option
+  const value = option.value
+  switch (value.kind) {
+    case OptionValueKind.absent:
+      return []
+    case OptionValueKind.attached: {
+      const operand = options.operands[option.wordIndex]
+      assertCondition(operand !== undefined, 'an option index names an operand')
+      return [{ text: value.text, isLiteral: operand.isLiteral, isOneField: operand.isOneField }]
+    }
+    case OptionValueKind.separate: {
+      const operand = options.operands[value.wordIndex]
+      assertCondition(operand !== undefined, 'a value index names an operand')
+      assertCondition(operand.text === value.text, 'a separate value is its operand')
+      return [operand]
+    }
+    default:
+      value satisfies never
+      return unreachable(value)
+  }
+}
+
+function wordEvaluationReading(options: {
+  readonly evaluation: Extract<Evaluation, { readonly kind: typeof EvaluationKind.words }>
+  readonly operands: readonly ShellWord[]
+}): EvaluationReading {
+  const operands = options.operands
   for (const [index, operand] of operands.entries()) {
-    const text = operand.text
-    if (evaluation.words.includes(text)) {
+    if (options.evaluation.words.includes(operand.text)) {
       return { kind: EvaluationReadingKind.evaluating, words: operands.slice(index + 1) }
-    }
-    if (!isOptionWord(text)) {
-      continue
-    }
-    const following = operands.slice(index + 1, index + 2)
-    if (text.startsWith(LONG_OPTION_PREFIX)) {
-      const separatorIndex = text.indexOf(VALUE_SEPARATOR)
-      const name = separatorIndex < 0 ? text : text.slice(0, separatorIndex)
-      if (isLongOptionNamed({ name, candidates: evaluation.longOptions })) {
-        if (separatorIndex < 0) {
-          return { kind: EvaluationReadingKind.evaluating, words: following }
-        }
-        const value: ShellWord = {
-          text: text.slice(separatorIndex + VALUE_SEPARATOR.length),
-          isLiteral: operand.isLiteral,
-          isOneField: operand.isOneField,
-        }
-        return { kind: EvaluationReadingKind.evaluating, words: [value] }
-      }
-      continue
-    }
-    const letters = Array.from(text.slice(OPTION_PREFIX.length))
-    for (const [letterIndex, letter] of letters.entries()) {
-      if (evaluation.shortFlags.includes(letter)) {
-        const attached = letters.slice(letterIndex + 1).join('')
-        if (attached === '') {
-          return { kind: EvaluationReadingKind.evaluating, words: following }
-        }
-        const value: ShellWord = { text: attached, isLiteral: operand.isLiteral, isOneField: operand.isOneField }
-        return { kind: EvaluationReadingKind.evaluating, words: [value] }
-      }
     }
   }
   return { kind: EvaluationReadingKind.inert }
@@ -690,18 +1481,6 @@ function filterEvaluationReading(options: {
   }
 }
 
-function isLongOptionNamed(options: { readonly name: string; readonly candidates: readonly string[] }) {
-  if (options.name.length < LONG_OPTION_ABBREVIATION_LENGTH_MIN) {
-    return false
-  }
-  for (const candidate of options.candidates) {
-    if (candidate.startsWith(options.name)) {
-      return true
-    }
-  }
-  return false
-}
-
 function shellEvaluationReading(operands: readonly ShellWord[]): EvaluationReading {
   let index = 0
   while (index < operands.length) {
@@ -712,11 +1491,12 @@ function shellEvaluationReading(operands: readonly ShellWord[]): EvaluationReadi
     if (!isOption) {
       break
     }
-    if (!text.startsWith(LONG_OPTION_PREFIX)) {
-      if (text.slice(OPTION_PREFIX.length).includes(SHELL_COMMAND_FLAG)) {
+    if (!isLongOptionWord(text)) {
+      const letters = shellOptionLetters(text)
+      if (letters.includes(SHELL_COMMAND_FLAG)) {
         return { kind: EvaluationReadingKind.evaluating, words: operands.slice(index + 1) }
       }
-      if (SHELL_VALUED_FLAGS.includes(text.slice(-1))) {
+      if (SHELL_VALUED_FLAGS.includes(letters.slice(-1))) {
         index += 2
         continue
       }
@@ -724,6 +1504,13 @@ function shellEvaluationReading(operands: readonly ShellWord[]): EvaluationReadi
     index += 1
   }
   return { kind: EvaluationReadingKind.evaluating, words: [] }
+}
+
+function shellOptionLetters(text: string) {
+  if (text.startsWith(SHELL_OPTION_UNSET_PREFIX)) {
+    return text.slice(SHELL_OPTION_UNSET_PREFIX.length)
+  }
+  return optionBody(text)
 }
 
 function isUnassigning(word: ShellWord) {
@@ -817,11 +1604,12 @@ function commandStart(words: readonly ShellWord[]): Start {
     let commandIndex = index
     const runner = runners.get(name)
     if (runner !== undefined) {
-      const reading = optionReading({ words, start: index + 1, grammar: runner.grammar, owner: name })
-      if (reading.kind === OptionReadingKind.refused) {
+      const runnerWords = words.slice(index + 1)
+      const reading = programOptions({ words: runnerWords, table: runner.table, owner: name })
+      if (reading.kind === ProgramOptionsKind.refused) {
         return { kind: StartKind.refused, reason: reading.reason }
       }
-      commandIndex = reading.end + runner.operandCount
+      commandIndex = index + 1 + reading.operandStart + runner.operandCount
     }
     if (name === NIX_PROGRAM) {
       commandIndex = nixCommandIndex({ words, index })
@@ -859,117 +1647,68 @@ function nixCommandIndex(options: { readonly words: readonly ShellWord[]; readon
   return options.index
 }
 
-const OptionReadingKind = {
+const ProgramOptionsKind = {
   read: 'read',
   refused: 'refused',
 } as const
 
-type OptionReading =
+type ProgramOptions =
   | {
-      readonly kind: typeof OptionReadingKind.read
+      readonly kind: typeof ProgramOptionsKind.read
       readonly names: readonly string[]
       readonly operands: readonly ShellWord[]
-      readonly end: number
+      readonly operandStart: number
     }
-  | { readonly kind: typeof OptionReadingKind.refused; readonly reason: string }
+  | { readonly kind: typeof ProgramOptionsKind.refused; readonly reason: string }
 
-function isOptionWord(text: string) {
-  if (!text.startsWith(OPTION_PREFIX)) {
-    return false
-  }
-  return text.length > OPTION_PREFIX.length
-}
-
-function optionReading(options: {
+function programOptions(options: {
   readonly words: readonly ShellWord[]
-  readonly start: number
-  readonly grammar: OptionGrammar
+  readonly table: OptionTable
   readonly owner: string
-}): OptionReading {
+}): ProgramOptions {
   const words = options.words
-  const grammar = options.grammar
+  const texts = Array.from(words, wordText)
+  const reading = optionReading({ words: texts, table: options.table })
   const names: string[] = []
   const operands: ShellWord[] = []
-  let isOptionEnded = false
-  let index = options.start
-  while (index < words.length) {
-    const word = words[index]
-    assertCondition(word !== undefined, 'a word stands at every index below the length')
-    if (isOptionEnded || !isOptionWord(word.text)) {
-      if (grammar.isAssigning) {
-        if (ASSIGNMENT_PATTERN.test(word.text)) {
-          index += 1
-          continue
+  let operandStart = words.length
+  for (const item of reading.items) {
+    switch (item.kind) {
+      case OptionItemKind.option:
+        names.push(item.name)
+        break
+      case OptionItemKind.operand: {
+        const word = words[item.wordIndex]
+        assertCondition(word !== undefined, 'an operand index names a word')
+        if (operands.length === 0) {
+          operandStart = item.wordIndex
         }
-      }
-      if (!grammar.isInterleaved) {
+        operands.push(word)
         break
       }
-      operands.push(word)
-      index += 1
-      continue
+      default:
+        item satisfies never
+        return unreachable(item)
     }
-    index += 1
-    if (word.text === OPTION_END) {
-      if (!grammar.isInterleaved) {
-        break
+  }
+  const end = reading.end
+  switch (end.kind) {
+    case OptionEndKind.complete:
+      break
+    case OptionEndKind.valueMissing:
+      names.push(end.name)
+      break
+    case OptionEndKind.unknown:
+      return {
+        kind: ProgramOptionsKind.refused,
+        reason: `\`${options.owner} ${end.name}\` is an option this guard does not read`,
       }
-      isOptionEnded = true
-      continue
-    }
-    const parsed = parsedOption({ text: word.text, grammar })
-    if (parsed.kind === ParsedOptionKind.unknown) {
-      return { kind: OptionReadingKind.refused, reason: `\`${options.owner} ${parsed.name}\` is an option this guard does not read` }
-    }
-    for (const name of parsed.names) {
-      names.push(name)
-    }
-    if (parsed.isValueNext) {
-      index += 1
-    }
+    default:
+      end satisfies never
+      return unreachable(end)
   }
-  return { kind: OptionReadingKind.read, names, operands, end: Math.min(index, words.length) }
-}
-
-const ParsedOptionKind = {
-  known: 'known',
-  unknown: 'unknown',
-} as const
-
-type ParsedOption =
-  | { readonly kind: typeof ParsedOptionKind.known; readonly names: readonly string[]; readonly isValueNext: boolean }
-  | { readonly kind: typeof ParsedOptionKind.unknown; readonly name: string }
-
-function parsedOption(options: { readonly text: string; readonly grammar: OptionGrammar }): ParsedOption {
-  const text = options.text
-  const grammar = options.grammar
-  if (text.startsWith(LONG_OPTION_PREFIX)) {
-    const separatorIndex = text.indexOf(VALUE_SEPARATOR)
-    let name = text
-    if (separatorIndex >= 0) {
-      name = text.slice(0, separatorIndex)
-    }
-    if (grammar.valued.includes(name)) {
-      return { kind: ParsedOptionKind.known, names: [name], isValueNext: separatorIndex < 0 }
-    }
-    if (grammar.flags.includes(name)) {
-      return { kind: ParsedOptionKind.known, names: [name], isValueNext: false }
-    }
-    return { kind: ParsedOptionKind.unknown, name }
-  }
-  const flags = Array.from(text.slice(OPTION_PREFIX.length))
-  const names: string[] = []
-  for (const [flagIndex, flag] of flags.entries()) {
-    const name = `${OPTION_PREFIX}${flag}`
-    names.push(name)
-    if (grammar.valued.includes(name)) {
-      return { kind: ParsedOptionKind.known, names, isValueNext: flagIndex === flags.length - 1 }
-    }
-    if (!grammar.flags.includes(name)) {
-      return { kind: ParsedOptionKind.unknown, name }
-    }
-  }
-  return { kind: ParsedOptionKind.known, names, isValueNext: false }
+  assertCondition(operandStart <= words.length, 'the operands start within the words')
+  return { kind: ProgramOptionsKind.read, names, operands, operandStart }
 }
 
 const GitCallKind = {
@@ -1005,16 +1744,19 @@ function gitCall(options: { readonly words: readonly ShellWord[]; readonly index
   if (name !== GIT_PROGRAM) {
     return { kind: GitCallKind.other }
   }
-  const reading = optionReading({ words, start: options.index + 1, grammar: gitGlobalGrammar, owner: GIT_PROGRAM })
-  if (reading.kind === OptionReadingKind.refused) {
+  const globalStart = options.index + 1
+  const globalCandidates = words.slice(globalStart)
+  const reading = programOptions({ words: globalCandidates, table: gitGlobalTable, owner: GIT_PROGRAM })
+  if (reading.kind === ProgramOptionsKind.refused) {
     return { kind: GitCallKind.refused, reason: reading.reason }
   }
-  const globalWords = words.slice(options.index + 1, reading.end)
+  const globalEnd = globalStart + reading.operandStart
+  const globalWords = words.slice(globalStart, globalEnd)
   const expanded = globalExpansionVerdict(globalWords)
   if (expanded.kind === PushVerdictKind.refused) {
     return { kind: GitCallKind.refused, reason: expanded.reason }
   }
-  const subcommand = words[reading.end]
+  const subcommand = words[globalEnd]
   if (subcommand === undefined) {
     return { kind: GitCallKind.bare }
   }
@@ -1023,7 +1765,7 @@ function gitCall(options: { readonly words: readonly ShellWord[]; readonly index
     globals: reading.names,
     globalWords,
     subcommand,
-    rest: words.slice(reading.end + 1),
+    rest: words.slice(globalEnd + 1),
   }
 }
 
@@ -1118,8 +1860,8 @@ function configVerdict(words: readonly ShellWord[]) {
       operands.push(word)
       continue
     }
-    const separatorIndex = word.text.indexOf(VALUE_SEPARATOR)
-    const name = separatorIndex < 0 ? word.text : word.text.slice(0, separatorIndex)
+    const name = optionName(word.text)
+    const isValueAttached = name.length < word.text.length
     if (configWritingOptions.includes(name)) {
       return refusal(CONFIG_REASON)
     }
@@ -1127,7 +1869,7 @@ function configVerdict(words: readonly ShellWord[]) {
       return clearVerdict()
     }
     if (configValuedOptions.includes(name)) {
-      if (separatorIndex < 0) {
+      if (!isValueAttached) {
         index += 1
       }
     }
@@ -1184,8 +1926,8 @@ function gitPushVerdict(words: readonly ShellWord[]) {
   if (expanded.kind === PushVerdictKind.refused) {
     return expanded
   }
-  const reading = optionReading({ words, start: 0, grammar: pushGrammar, owner: 'git push' })
-  if (reading.kind === OptionReadingKind.refused) {
+  const reading = programOptions({ words, table: pushTable, owner: 'git push' })
+  if (reading.kind === ProgramOptionsKind.refused) {
     return refusal(reading.reason)
   }
   const names = reading.names

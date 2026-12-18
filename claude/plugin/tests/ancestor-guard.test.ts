@@ -34,7 +34,6 @@ const CLEAR_ROWS: readonly { name: string; command: string }[] = [
   { name: 'a command naming no process lookup', command: 'ls -la' },
   { name: 'a full-pattern wait excluding its ancestors', command: "until ! pgrep -fA 'cargo test'; do sleep 10; done" },
   { name: 'long options excluding ancestors', command: "pgrep --full --ignore-ancestors 'cargo test'" },
-  { name: 'an abbreviated long option excluding ancestors', command: 'pgrep -f --ignore-a cargo' },
   { name: 'an exclusion given after the pattern', command: "pgrep -f 'cargo test' -A" },
   { name: 'a kill excluding its ancestors', command: "pkill -fA 'target/debug/server'" },
   { name: 'a kill naming its signal before the exclusion', command: 'pkill -TERM -fA server' },
@@ -70,6 +69,11 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
   { name: 'a signal whose name holds an A', command: 'pkill -ALRM -f server', reason: unscopedReason('pkill') },
   { name: 'an A given as an attached value', command: 'pgrep -uA -f server', reason: unscopedReason('pgrep') },
   { name: 'an exclusion taken as the value of the option before it', command: 'pgrep -d -A server', reason: unscopedReason('pgrep') },
+  {
+    name: 'an abbreviated long option excluding ancestors',
+    command: 'pgrep -f --ignore-a cargo',
+    reason: unscopedReason('pgrep'),
+  },
   {
     name: 'a long option prefix naming two options',
     command: 'pgrep -f --ignore server',
