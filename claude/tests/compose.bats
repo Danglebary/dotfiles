@@ -1,7 +1,6 @@
 #!/usr/bin/env bats
-# Exercises bin/compose end to end: each case builds fixture layers in a
-# temporary directory, runs the script, and asserts on the files it writes or
-# on the error it reports, never on how it gets there.
+
+load helpers
 
 COMPOSE="$BATS_TEST_DIRNAME/../bin/compose"
 
@@ -9,12 +8,6 @@ setup() {
   layers="$BATS_TEST_TMPDIR/layers"
   out="$BATS_TEST_TMPDIR/out"
   mkdir -p "$layers" "$out"
-}
-
-# write <path under $layers> <content>
-write() {
-  mkdir -p "$(dirname "$layers/$1")"
-  printf '%s\n' "$2" > "$layers/$1"
 }
 
 # Every file a composition of write_full_layer's fixture installs.
@@ -106,9 +99,7 @@ refute_rewritten() {
 
   run "$COMPOSE" "$out" "$layers/base" "$layers/work"
 
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"work/guide/git.md"* ]]
-  [[ "$output" == *"extends"* ]]
+  assert_refused "work/guide/git.md" "extends"
 }
 
 @test "a topic's first file that opens without a top-level heading is refused" {
@@ -116,9 +107,7 @@ refute_rewritten() {
 
   run "$COMPOSE" "$out" "$layers/base"
 
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"base/guide/git.md"* ]]
-  [[ "$output" == *"heading"* ]]
+  assert_refused "base/guide/git.md" "heading"
 }
 
 @test "settings merge objects recursively, combine lists base-first, and override scalars" {
@@ -272,9 +261,7 @@ refute_rewritten() {
 
   run "$COMPOSE" "$out" "$layers/base" "$layers/personal"
 
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"personal/replacements/comment.md"* ]]
-  [[ "$output" == *"no earlier layer carries"* ]]
+  assert_refused "personal/replacements/comment.md" "no earlier layer carries"
 }
 
 @test "a replacement in the first layer is refused" {
@@ -282,9 +269,7 @@ refute_rewritten() {
 
   run "$COMPOSE" "$out" "$layers/base"
 
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"base/replacements/comments.md"* ]]
-  [[ "$output" == *"no earlier layer carries"* ]]
+  assert_refused "base/replacements/comments.md" "no earlier layer carries"
 }
 
 @test "a layer that both extends and replaces one topic is refused" {
@@ -294,8 +279,7 @@ refute_rewritten() {
 
   run "$COMPOSE" "$out" "$layers/base" "$layers/personal"
 
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"personal holds both guide/comments.md and replacements/comments.md"* ]]
+  assert_refused "personal holds both guide/comments.md and replacements/comments.md"
 }
 
 @test "a replacement that opens without a top-level heading is refused" {
@@ -304,9 +288,7 @@ refute_rewritten() {
 
   run "$COMPOSE" "$out" "$layers/base" "$layers/personal"
 
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"personal/replacements/comments.md"* ]]
-  [[ "$output" == *"heading"* ]]
+  assert_refused "personal/replacements/comments.md" "heading"
 }
 
 @test "files in the output directory that compose does not own survive a run" {
@@ -388,16 +370,13 @@ refute_rewritten() {
 
   run "$COMPOSE" "$out" "$layers/base" "$layers/other/base"
 
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"base"* ]]
-  [[ "$output" == *"twice"* ]]
+  assert_refused "base" "twice"
 }
 
 @test "a layer directory that does not exist is refused" {
   run "$COMPOSE" "$out" "$layers/missing"
 
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"missing"* ]]
+  assert_refused "missing"
 }
 
 @test "running without a layer prints usage" {

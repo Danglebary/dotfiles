@@ -1,8 +1,4 @@
 #!/usr/bin/env bats
-# Holds the plugin's auto-mode replacement to the guide: every instrument the
-# replacement sets in backticks must stand in backticks in the Working from
-# Bash topic. Each case runs the check over files and asserts on the names it
-# reports missing.
 
 REPLACEMENT="$BATS_TEST_DIRNAME/../plugin/hooks/replacement.ts"
 TOPIC="$BATS_TEST_DIRNAME/../base/guide/working-from-bash.md"
