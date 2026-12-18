@@ -1,6 +1,6 @@
 # The dotfiles plugin
 
-A Claude Code plugin whose mods bring what Claude Code tells the model in line with the guide composed from `claude/base`. A mod is a TypeScript hooks module Claude Code loads into its own process: `hooks/hooks.json` names `hooks/register.ts`, whose `register(on)` hooks engine events, reads and rewrites what passes through them, and calls the engine through `$`. Three mods stand today: one rewrites the bash-first steer in Claude Code's auto-mode reminder, one rewrites the commit-or-push sentence in the Bash tool's description, and one refuses a Bash `git push` that would force-update or delete `main` or `master`.
+A Claude Code plugin whose mods bring what Claude Code tells the model in line with the guide composed from `claude/base`. A mod is a TypeScript hooks module Claude Code loads into its own process: `hooks/hooks.json` names `hooks/register.ts`, whose `register(on)` hooks engine events, reads and rewrites what passes through them, and calls the engine through `$`. Four mods stand today: one rewrites the bash-first steer in Claude Code's auto-mode reminder, one rewrites the commit-or-push sentence in the Bash tool's description, one refuses a Bash `git push` that would force-update or delete `main` or `master`, and one refuses a tool call whose input holds one of the user's email addresses.
 
 ## Sources
 
@@ -11,6 +11,7 @@ The contract is the TypeScript declarations Claude Code ships for the mod API: e
 - Hosting a marketplace, refs included: https://code.claude.com/docs/en/plugins/host-marketplace — checked 2026-10-14
 - Claude Code's `plugin-authoring` skill, for making or debugging a mod in a session
 - `tool.call`, a guard's `.catch` handler, and `next.called`: https://code.claude.com/docs/en/plugins/mods/events.md — checked 2026-12-11
+- `prompt.context` and its `userEmail` block, `session.start` on a reload or respawn, a `tool.call` hook with no matcher, a `.catch` handler asked on re-entry, and `$.process.run`: the declarations of Claude Code 2.1.300 that Typechecking names — checked 2026-12-18
 
 ## Installation and configuration
 
@@ -22,15 +23,17 @@ Claude Code re-syncs marketplaces with settings only when a session starts; `/re
 
 ## Working on a mod
 
-Pure logic stands in its own module and `register.ts` is the shell around it: `steer.ts` computes the rewrite as a `kind`-keyed outcome, and the hook in `register.ts` decides what reaches the model and when the person is told. `push-guard.ts` judges a command, `shell-words.ts` splits it into simple commands, and `filter-programs.ts` reads whether a `sed` or `awk` program can execute a command; the `tool.call` hook denies what a judgment refuses. Tests stand under `tests/`.
+Pure logic stands in its own module and `register.ts` is the shell around it: `steer.ts` computes the rewrite as a `kind`-keyed outcome, and the hook in `register.ts` decides what reaches the model and when the person is told. `push-guard.ts` judges a command, `shell-words.ts` splits it into simple commands, and `filter-programs.ts` reads whether a `sed` or `awk` program can execute a command; the `tool.call` hook denies what a judgment refuses. `identity-guard.ts` reads addresses out of a context block and out of git's output, says which tools are exempt, and judges a call's input, and its `AddressRegistry` holds the addresses learned for the life of a plugin load. Tests stand under `tests/`.
+
+The loader refuses a module that passes `$` to anything but a function declared at the top of its file, so a helper that calls the engine stands at the top level and takes the state it needs as a parameter. Observed on Claude Code 2.1.300 under `claude plugin test`.
 
 `claude plugin test claude/plugin` runs the tests. A test file and everything it imports load the way a hooks module does: by relative path and from `claude-code` alone, so `node:fs` is refused, and every file ends in a code extension, so text a mod needs is a constant in a `.ts` file, as `replacement.ts` is. The test engine has no `$.fs`. A test stands in for Claude Code's core by registering its own hook beneath the mod with `on(...)`, and an event nothing answers throws, naming the event.
 
-`nix flake check` runs `claude plugin validate --strict` over the marketplace and the plugin, and the bats cases in `claude/tests/plugin.bats` that hold every instrument `replacement.ts` names to the guide's Working from Bash topic and the Git topic `COMMIT_LINE_REPLACEMENT` names to `claude/base/guide/git.md`. It runs neither the mod tests nor a typecheck.
+`nix flake check` runs `claude plugin validate --strict` over the marketplace and the plugin, and the bats cases in `claude/tests/plugin.bats` that hold every instrument `replacement.ts` names to the guide's Working from Bash topic and the Git topic `COMMIT_LINE_REPLACEMENT` names to `claude/base/guide/git.md`. It runs no mod test, and the validation typechecks the hooks module and every test file against the declarations of the Claude Code running it, reporting each type error as a warning that `--strict` fails on (observed on Claude Code 2.1.345).
 
 ## Typechecking
 
-Nothing here vendors the declarations, so no gate typechecks the mod. Claude Code 2.1.287 wrote them into a loaded plugin's `.claude-plugin/types/` when its `plugin.json` named `types`; 2.1.296 writes nothing there for `claude -p --plugin-dir claude/plugin --model no-such-model x`. The mod was last typechecked against the 2.1.300 copy the histra repository vendors under `claude-code/histra-tui/vendor`, under strict compiler settings, with `typeRoots` pointing at that copy and `types` naming `claude-code` and `claude-code-tools`.
+Nothing here vendors the declarations, so the gate's typecheck is the one strict validation runs against the declarations of whichever Claude Code runs it, and a newer release can fail a test an older copy passes: 2.1.300's WebSearch input requires `mode`, and 2.1.345's carries none. Claude Code 2.1.287 wrote them into a loaded plugin's `.claude-plugin/types/` when its `plugin.json` named `types`; 2.1.296 writes nothing there for `claude -p --plugin-dir claude/plugin --model no-such-model x`. The hooks module was last typechecked by hand on 2026-12-18 against the 2.1.300 copy the histra repository vendors under `claude-code/histra-tui/vendor`, under strict compiler settings, with `typeRoots` pointing at that copy and `types` naming `claude-code` and `claude-code-tools`.
 
 ## Confirming a mod in a real session
 
@@ -66,3 +69,15 @@ The guard reads the command line and nothing else, so these pass it:
 - A script read from a file: a path run directly, a file handed to a shell, `source`, or an interpreter, a program file handed to `sed -f` or `awk -f`, and a runtime-assembled script written by an earlier call or earlier in the same command. An unknown program such as `make` or `just` runs whatever it holds.
 - Text run by an evaluator that reaches a push without the word push, such as an alias (`bash -c 'git p'`), and commands in an output process substitution `>(…)`, which read the outer command's output untraced.
 - A `git` found first on a `PATH` the command sets.
+
+## The identity guard
+
+`register.ts` refuses a tool call whose input holds one of the user's email addresses, so the agent rewrites the call rather than sending the address to an outside service. It learns the addresses at run time and this repository holds none: a `prompt.context` hook reads the address in Claude Code's `userEmail` context block, which is the address the model itself was told, and the first judged call runs `git config --get-all user.email` in the session's working directory, once where git answers and up to three times where it fails. A block holding no address, or git failing, raises a toast and the guard keeps what it learned; git holding no `user.email` exits 1 and is silent, as a git killed by a signal also reads. `AddressRegistry` holds at most 16 addresses. A plugin reload or a hooks-worker respawn starts an empty registry and fires `session.start` but not `prompt.context`, so the `session.start` hook invalidates `prompt.context` and the engine asks it again.
+
+Every tool call is judged, in the main session and in subagents, except the tools that act only on this machine (`Read`, `Write`, `Edit`, `NotebookEdit`, `Glob`, `Grep`, and `TodoWrite`) and the user's own Google connectors (the MCP servers `claude_ai_Gmail`, `claude_ai_Google_Calendar`, and `claude_ai_Google_Drive`), so a tool or server added later is judged until it is listed. The judgment searches the call's input, serialized as JSON and read case-insensitively, for each address with its `@` or with its URL encoding `%40`, whatever the command runs: a local `git log --author=<address>` is refused as a `curl` sending the address is. The `.catch` handler judges a call with the addresses learned so far, both where the hook failed before calling `next` and where the engine asks the handler in the hook's place on re-entry, and refuses the call where that judgment itself throws.
+
+The guard reads the call's input and nothing else, so these pass it:
+
+- An address read at run time, such as `$(git config user.email)`, or written to a file by `Write` or `Edit` and sent by a later call naming the path.
+- An address in another encoding, or split into pieces.
+- A `user.email` set only in a repository other than the session's working directory.
