@@ -15,9 +15,6 @@ let
 
   claudeSource = ./claude;
 
-  # Claude Code writes its state into ~/.claude and compose-home writes its
-  # output there, so the directory stays writable and only the composition's
-  # inputs are links.
   linkedPaths = [
     "base"
     "bin"
@@ -30,8 +27,6 @@ let
   };
   linkedFiles = map linkedFile linkedPaths;
 
-  # A path appended to the copied directory is a string, which evaluation never
-  # checks against the tree.
   requiredPaths = linkedPaths ++ [ composePath ];
   requiredPathAssertion = path: {
     assertion = builtins.pathExists (claudeSource + "/${path}");
@@ -90,10 +85,6 @@ let
     texts = overlayRules;
   };
 
-  # A second home.file source for one of the module's overlay paths conflicts
-  # with the module's own at evaluation. A text definition on the same path and
-  # an entry linking a directory above it merge without a conflict and drop or
-  # ignore what one side wrote, so the assertions below refuse both.
   overlayPaths = [
     overlaySettingsPath
   ]
@@ -119,9 +110,6 @@ let
     message = "home.file.\"${path}\".text is set, and the dotfiles module writes ~/${path} from its own source, which ignores that text. ${overlayOwnershipRemedy}";
   };
 
-  # Every definition of an auto-mode list joins one list and keeps duplicates,
-  # so a machine's own entries beside the personal settings' carry no marker of
-  # their own.
   autoModeDefaultsMarker = "$defaults";
   autoModeListNames = [
     "environment"
@@ -164,9 +152,6 @@ let
       "Bash(histra decisions read:*)"
       "Bash(histra guide:*)"
     ];
-    # "$defaults" splices the classifier's built-in entries into a list, and a
-    # list without it replaces them.
-    # https://code.claude.com/docs/en/auto-mode-config.md — checked 2026-11-06
     autoMode.environment = [
       autoModeDefaultsMarker
       "Host: a personal machine the user owns and administers alone. ~/projects holds their personal repositories, and nothing on it belongs to an employer."

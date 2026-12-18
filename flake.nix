@@ -152,12 +152,6 @@
               found = builtins.filter (fault: fault.found) faults;
             in
             if found == [ ] then check else throw (builtins.head found).message;
-          # home-manager throws on reading any part of a configuration whose
-          # assertions fail, and a conflict between two home.file sources throws
-          # only once that file's source is read, so a refusal is observable only
-          # as a generation whose files fail to evaluate, and each refused module
-          # is paired with an accepted one differing only in the definition under
-          # test.
           evaluates = module: (builtins.tryEval (homeConfiguration module).config.home-files.drvPath).success;
           refusalCases = {
             "a topic name that is no plain file name" = {
@@ -441,9 +435,6 @@
             check = passed "dotfiles-plugin-refs";
           };
 
-          # The scripts start with `#!/usr/bin/env bash`, which the build
-          # sandbox lacks, so the suite runs against a copy with its
-          # interpreters patched to store paths.
           claude =
             pkgs.runCommand "dotfiles-claude-tests"
               {
