@@ -71,6 +71,7 @@ The guard reads the command line and nothing else, so these pass it:
 - A script read from a file: a path run directly, a file handed to a shell, `source`, or an interpreter, a program file handed to `sed -f` or `awk -f`, and a runtime-assembled script written by an earlier call or earlier in the same command. An unknown program such as `make` or `just` runs whatever it holds.
 - Text run by an evaluator that reaches a push without the word push, such as an alias (`bash -c 'git p'`), and commands in an output process substitution `>(…)`, which read the outer command's output untraced.
 - A `git` found first on a `PATH` the command sets.
+- A git alias, or a git word the shell expands, handed to a program the guard does not read past, as `time git y origin main` and `time "$g" push -f origin main` hold. Refusing either would refuse ordinary commands such as `apt-get install git curl` and `gh pr create --title "$title"`.
 
 ## The identity guard
 
