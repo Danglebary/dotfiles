@@ -1,13 +1,13 @@
 #!/usr/bin/env bats
-# Exercises bin/compose-home, the hook entry point: each case points HOME at a
-# temporary ~/.claude holding fixture layers and asserts on what lands there.
+
+load helpers
 
 COMPOSE_HOME="$BATS_TEST_DIRNAME/../bin/compose-home"
 
 setup() {
   export HOME="$BATS_TEST_TMPDIR/home"
-  mkdir -p "$HOME/.claude/base/guide"
-  printf '# Git\n' > "$HOME/.claude/base/guide/git.md"
+  layers="$HOME/.claude"
+  write base/guide/git.md '# Git'
 }
 
 @test "without an overlay, the base composes alone" {
@@ -18,8 +18,7 @@ setup() {
 }
 
 @test "an overlay at ~/.claude/overlay composes on top of the base" {
-  mkdir -p "$HOME/.claude/overlay/guide"
-  printf -- '- Every merge is a squash.\n' > "$HOME/.claude/overlay/guide/git.md"
+  write overlay/guide/git.md '- Every merge is a squash.'
 
   run "$COMPOSE_HOME"
 

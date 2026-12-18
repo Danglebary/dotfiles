@@ -1,0 +1,1 @@
+- **A commit in a repository holding a Histra store carries the trailers that repository's ledger guide declares.** The schema is Histra's.
