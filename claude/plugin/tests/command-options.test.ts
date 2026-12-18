@@ -2,18 +2,53 @@ import { expect, test } from 'claude-code/testing'
 
 import { AssertionError } from '../hooks/assert'
 import type { OptionEnd, OptionItem, OptionReading, OptionTable } from '../hooks/command-options'
-import { OptionEndKind, OptionItemKind, OptionValueKind, optionReading, optionTable } from '../hooks/command-options'
+import {
+  dashPrefixes,
+  OptionEndKind,
+  OptionItemKind,
+  OptionValueKind,
+  optionReading,
+  optionTable,
+} from '../hooks/command-options'
 
 const INTERLEAVED_TABLE = optionTable({
   flags: ['-a', '-b', '--all'],
   required: ['-v', '--value'],
   optional: ['-o', '--optional'],
+  ending: [],
+  prefixes: dashPrefixes,
   isInterleaved: true,
 })
 const LEADING_TABLE = optionTable({
   flags: ['-a', '-b', '--all'],
   required: ['-v', '--value'],
   optional: ['-o', '--optional'],
+  ending: [],
+  prefixes: dashPrefixes,
+  isInterleaved: false,
+})
+const ENDING_TABLE = optionTable({
+  flags: ['-a'],
+  required: ['-e', '-v', '--eval'],
+  optional: [],
+  ending: ['-e', '--eval'],
+  prefixes: dashPrefixes,
+  isInterleaved: true,
+})
+const SIGNED_TABLE = optionTable({
+  flags: ['-a', '+a', '--all'],
+  required: ['-o', '+o'],
+  optional: [],
+  ending: [],
+  prefixes: ['-', '+'],
+  isInterleaved: false,
+})
+const PLUS_TABLE = optionTable({
+  flags: ['+a'],
+  required: [],
+  optional: [],
+  ending: [],
+  prefixes: ['+'],
   isInterleaved: false,
 })
 const COMPLETE: OptionEnd = { kind: OptionEndKind.complete }
@@ -240,6 +275,93 @@ const READING_ROWS: readonly {
     words: ['--value'],
     reading: { items: [], end: valueMissing({ name: '--value', wordIndex: 0 }) },
   },
+  {
+    name: 'an ending option ends the reading after its next word',
+    table: ENDING_TABLE,
+    words: ['-a', '-e', 'x', '-a', '--zeta'],
+    reading: {
+      items: [flag({ name: '-a', wordIndex: 0 }), separate({ name: '-e', wordIndex: 1, text: 'x' }), operand(3), operand(4)],
+      end: COMPLETE,
+    },
+  },
+  {
+    name: 'an ending option ends the reading after the rest of its cluster',
+    table: ENDING_TABLE,
+    words: ['-aex', '-a'],
+    reading: {
+      items: [flag({ name: '-a', wordIndex: 0 }), attached({ name: '-e', wordIndex: 0, text: 'x' }), operand(1)],
+      end: COMPLETE,
+    },
+  },
+  {
+    name: 'an ending long option ends the reading after its attached value',
+    table: ENDING_TABLE,
+    words: ['--eval=x', '-a'],
+    reading: { items: [attached({ name: '--eval', wordIndex: 0, text: 'x' }), operand(1)], end: COMPLETE },
+  },
+  {
+    name: 'a valued option not marked ending leaves the reading going',
+    table: ENDING_TABLE,
+    words: ['-v', 'x', '-a'],
+    reading: { items: [separate({ name: '-v', wordIndex: 0, text: 'x' }), flag({ name: '-a', wordIndex: 2 })], end: COMPLETE },
+  },
+  {
+    name: 'an ending option at the end has no value',
+    table: ENDING_TABLE,
+    words: ['-a', '-e'],
+    reading: { items: [flag({ name: '-a', wordIndex: 0 })], end: valueMissing({ name: '-e', wordIndex: 1 }) },
+  },
+  {
+    name: 'a plus option is read under a table naming the plus prefix',
+    table: SIGNED_TABLE,
+    words: ['+o', 'x', '-a', 'y'],
+    reading: {
+      items: [separate({ name: '+o', wordIndex: 0, text: 'x' }), flag({ name: '-a', wordIndex: 2 }), operand(3)],
+      end: COMPLETE,
+    },
+  },
+  {
+    name: 'a plus cluster names each letter with the plus prefix',
+    table: SIGNED_TABLE,
+    words: ['+ao', 'x'],
+    reading: { items: [flag({ name: '+a', wordIndex: 0 }), separate({ name: '+o', wordIndex: 0, text: 'x' })], end: COMPLETE },
+  },
+  {
+    name: 'a plus letter known only under the dash is unknown',
+    table: SIGNED_TABLE,
+    words: ['+z', 'x'],
+    reading: { items: [], end: unknown({ name: '+z', wordIndex: 0 }) },
+  },
+  {
+    name: 'a long option is read beside the plus prefix',
+    table: SIGNED_TABLE,
+    words: ['--all', '+a'],
+    reading: { items: [flag({ name: '--all', wordIndex: 0 }), flag({ name: '+a', wordIndex: 1 })], end: COMPLETE },
+  },
+  {
+    name: 'a lone plus is an operand',
+    table: SIGNED_TABLE,
+    words: ['+', '-a'],
+    reading: { items: [operand(0), operand(1)], end: COMPLETE },
+  },
+  {
+    name: 'a plus word is an operand under a table naming only the dash prefix',
+    table: LEADING_TABLE,
+    words: ['+a', '-a'],
+    reading: { items: [operand(0), operand(1)], end: COMPLETE },
+  },
+  {
+    name: 'a dash word is an operand under a table naming only the plus prefix',
+    table: PLUS_TABLE,
+    words: ['-a', '+a'],
+    reading: { items: [operand(0), operand(1)], end: COMPLETE },
+  },
+  {
+    name: 'a double dash word is an operand under a table naming only the plus prefix',
+    table: PLUS_TABLE,
+    words: ['--all'],
+    reading: { items: [operand(0)], end: COMPLETE },
+  },
 ]
 
 for (const row of READING_ROWS) {
@@ -253,19 +375,42 @@ const INVALID_TABLE_ROWS: readonly {
   flags: readonly string[]
   required: readonly string[]
   optional: readonly string[]
+  ending: readonly string[]
+  prefixes: readonly string[]
 }[] = [
-  { name: 'a name with no dash', flags: ['a'], required: [], optional: [] },
-  { name: 'a short name of two letters', flags: ['-ab'], required: [], optional: [] },
-  { name: 'a bare dash', flags: ['-'], required: [], optional: [] },
-  { name: 'the end of options', flags: ['--'], required: [], optional: [] },
-  { name: 'a long name holding a value separator', flags: [], required: ['--value=x'], optional: [] },
-  { name: 'a name listed twice', flags: ['-a'], required: [], optional: ['-a'] },
+  { name: 'a name with no dash', flags: ['a'], required: [], optional: [], ending: [], prefixes: dashPrefixes },
+  { name: 'a short name of two letters', flags: ['-ab'], required: [], optional: [], ending: [], prefixes: dashPrefixes },
+  { name: 'a bare dash', flags: ['-'], required: [], optional: [], ending: [], prefixes: dashPrefixes },
+  { name: 'the end of options', flags: ['--'], required: [], optional: [], ending: [], prefixes: dashPrefixes },
+  {
+    name: 'a long name holding a value separator',
+    flags: [],
+    required: ['--value=x'],
+    optional: [],
+    ending: [],
+    prefixes: dashPrefixes,
+  },
+  { name: 'a name listed twice', flags: ['-a'], required: [], optional: ['-a'], ending: [], prefixes: dashPrefixes },
+  { name: 'a plus name under a table naming only the dash', flags: ['+a'], required: [], optional: [], ending: [], prefixes: dashPrefixes },
+  { name: 'a long name under a table naming only the plus', flags: ['--all'], required: [], optional: [], ending: [], prefixes: ['+'] },
+  { name: 'a prefix of two characters', flags: [], required: [], optional: [], ending: [], prefixes: ['--'] },
+  { name: 'an ending option taking no value', flags: ['-a'], required: [], optional: [], ending: ['-a'], prefixes: dashPrefixes },
+  { name: 'an ending option taking an optional value', flags: [], required: [], optional: ['-o'], ending: ['-o'], prefixes: dashPrefixes },
+  { name: 'an ending option the table does not name', flags: [], required: [], optional: [], ending: ['-e'], prefixes: dashPrefixes },
+  { name: 'an ending option listed twice', flags: [], required: ['-e'], optional: [], ending: ['-e', '-e'], prefixes: dashPrefixes },
 ]
 
 for (const row of INVALID_TABLE_ROWS) {
   test(`when an option table is built, ${row.name} fails its assertion`, () => {
     expect(() =>
-      optionTable({ flags: row.flags, required: row.required, optional: row.optional, isInterleaved: true }),
+      optionTable({
+        flags: row.flags,
+        required: row.required,
+        optional: row.optional,
+        ending: row.ending,
+        prefixes: row.prefixes,
+        isInterleaved: true,
+      }),
     ).toThrow(AssertionError)
   })
 }

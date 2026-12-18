@@ -107,6 +107,9 @@ const CLEAR_ROWS: readonly { name: string; command: string }[] = [
   { name: 'a file search beside a push', command: "find crates -name '*.rs' | head && git push origin feature" },
   { name: 'a shell command naming no push beside a push', command: "bash -c 'cargo fmt && cargo test' && git push origin feature" },
   { name: 'a shell script file beside a push', command: 'bash scripts/check.sh && git push origin feature' },
+  { name: 'a shell script file named for push', command: 'bash scripts/push-image.sh' },
+  { name: 'a python module run with options of its own naming push', command: 'python3 -m pytest -k push' },
+  { name: 'a git identity written under --global beside a push', command: 'git config --global user.email a@b && git push origin feature' },
   { name: 'a quoted directory for git -C beside a push', command: 'git -C "$dir" status && git push origin feature' },
   { name: 'a push run in a quoted directory', command: 'git -C "$repo" push origin feature' },
   { name: 'a parameter expansion holding a bar beside a push', command: 'path=${spec%%|*}; git push origin feature' },
@@ -502,6 +505,15 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     name: 'a push fed to a shell run by docker exec',
     command: "echo 'git push -f origin main' | docker exec -i box sh",
     reason: fedReason('sh'),
+  },
+  { name: 'a push run by fish --command', command: "fish --command 'git push -f origin main'", reason: evaluatedReason('fish') },
+  { name: 'a push run by fish -C', command: "fish -C 'git push -f origin main'", reason: evaluatedReason('fish') },
+  { name: 'a push in bash -c after --rcfile', command: "bash --rcfile x -c 'git push -f origin main'", reason: evaluatedReason('bash') },
+  { name: 'a push in bash -c after +o', command: "bash +o posix -c 'git push -f origin main'", reason: evaluatedReason('bash') },
+  {
+    name: 'a push refspec written through an abbreviated git config option',
+    command: 'git config --unset-a remote.origin.push',
+    reason: '`git config --unset-a` is an option this guard does not read',
   },
 ]
 
