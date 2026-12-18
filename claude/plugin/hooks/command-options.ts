@@ -1,13 +1,10 @@
 import { assertCondition, unreachable } from './assert'
 
-const OPTION_PREFIX = '-'
-const LONG_OPTION_PREFIX = '--'
+export const OPTION_PREFIX = '-'
+export const LONG_OPTION_PREFIX = '--'
 const OPTION_END = '--'
-const VALUE_SEPARATOR = '='
+export const VALUE_SEPARATOR = '='
 const SHORT_OPTION_LENGTH = 2
-const PREFIX_LENGTH = 1
-
-export const dashPrefixes: readonly string[] = [OPTION_PREFIX]
 const OPTION_AND_VALUE_WORD_COUNT = 2
 
 export const OptionValueRule = {
@@ -19,8 +16,6 @@ export type OptionValueRule = (typeof OptionValueRule)[keyof typeof OptionValueR
 
 export type OptionTable = {
   readonly rules: ReadonlyMap<string, OptionValueRule>
-  readonly prefixes: readonly string[]
-  readonly ending: ReadonlySet<string>
   readonly isInterleaved: boolean
 }
 
@@ -95,7 +90,7 @@ export function optionReading(options: { readonly words: readonly string[]; read
       index += 1
       continue
     }
-    if (!isTableOptionWord({ word, table })) {
+    if (!isOptionWord(word)) {
       items.push({ kind: OptionItemKind.operand, wordIndex })
       isOptionEnded = !table.isInterleaved
       index += 1
@@ -111,8 +106,8 @@ export function optionReading(options: { readonly words: readonly string[]; read
         return { items, end: reading.end }
       case WordReadingKind.continued:
         assertCondition(reading.wordCount > 0, 'a read option word moves the reading forward')
+        assertCondition(reading.options.length > 0, 'a continued reading reads an option')
         index += reading.wordCount
-        isOptionEnded = isEndingRead({ options: reading.options, table })
         break
       default:
         reading satisfies never
@@ -128,13 +123,8 @@ export function optionTable(options: {
   readonly flags: readonly string[]
   readonly required: readonly string[]
   readonly optional: readonly string[]
-  readonly ending: readonly string[]
-  readonly prefixes: readonly string[]
   readonly isInterleaved: boolean
 }): OptionTable {
-  for (const prefix of options.prefixes) {
-    assertCondition(prefix.length === PREFIX_LENGTH, `an option prefix is one character: ${prefix}`)
-  }
   const rules = new Map<string, OptionValueRule>()
   const groups: readonly { readonly names: readonly string[]; readonly rule: OptionValueRule }[] = [
     { names: options.flags, rule: OptionValueRule.none },
@@ -143,21 +133,14 @@ export function optionTable(options: {
   ]
   for (const group of groups) {
     for (const name of group.names) {
-      assertCondition(
-        isOptionName({ name, prefixes: options.prefixes }),
-        `an option table names options with their prefixes: ${name}`,
-      )
+      assertCondition(isOptionName(name), `an option table names options with their dash: ${name}`)
       assertCondition(!rules.has(name), `an option table names each option once: ${name}`)
       rules.set(name, group.rule)
     }
   }
-  const ending = new Set<string>()
-  for (const name of options.ending) {
-    assertCondition(rules.get(name) === OptionValueRule.required, `an option ending the reading takes a value: ${name}`)
-    assertCondition(!ending.has(name), `an option table names each ending option once: ${name}`)
-    ending.add(name)
-  }
-  return { rules, prefixes: options.prefixes, ending, isInterleaved: options.isInterleaved }
+  const nameCount = options.flags.length + options.required.length + options.optional.length
+  assertCondition(rules.size === nameCount, 'an option table holds a rule for each name it lists')
+  return { rules, isInterleaved: options.isInterleaved }
 }
 
 export function isOptionWord(text: string) {
@@ -179,7 +162,7 @@ export function optionBody(text: string) {
   return text.slice(OPTION_PREFIX.length)
 }
 
-function optionName(text: string) {
+export function optionName(text: string) {
   assertCondition(isOptionWord(text), 'an option name is read from an option word')
   const separatorIndex = text.indexOf(VALUE_SEPARATOR)
   if (separatorIndex < 0) {
@@ -188,8 +171,7 @@ function optionName(text: string) {
   return text.slice(0, separatorIndex)
 }
 
-function isOptionName(options: { readonly name: string; readonly prefixes: readonly string[] }) {
-  const name = options.name
+function isOptionName(name: string) {
   if (name === OPTION_END) {
     return false
   }
@@ -197,34 +179,12 @@ function isOptionName(options: { readonly name: string; readonly prefixes: reado
     return false
   }
   if (isLongOptionWord(name)) {
-    return options.prefixes.includes(OPTION_PREFIX)
+    return true
   }
   if (name.length !== SHORT_OPTION_LENGTH) {
     return false
   }
-  const prefix = name.slice(0, PREFIX_LENGTH)
-  return options.prefixes.includes(prefix)
-}
-
-function isTableOptionWord(options: { readonly word: string; readonly table: OptionTable }) {
-  const word = options.word
-  if (word.length <= PREFIX_LENGTH) {
-    return false
-  }
-  const prefix = word.slice(0, PREFIX_LENGTH)
-  return options.table.prefixes.includes(prefix)
-}
-
-function isEndingRead(options: { readonly options: readonly OptionItem[]; readonly table: OptionTable }) {
-  const read = options.options
-  const last = read.at(-1)
-  assertCondition(last !== undefined, 'a continued reading reads an option')
-  for (const option of read.slice(0, -1)) {
-    assertCondition(option.kind === OptionItemKind.option, 'a word reading reads only options')
-    assertCondition(!options.table.ending.has(option.name), 'an option ending the reading is the last its word reads')
-  }
-  assertCondition(last.kind === OptionItemKind.option, 'a word reading reads only options')
-  return options.table.ending.has(last.name)
+  return name.startsWith(OPTION_PREFIX)
 }
 
 function optionWordReading(options: {
@@ -234,7 +194,7 @@ function optionWordReading(options: {
 }) {
   const word = options.words[options.wordIndex]
   assertCondition(word !== undefined, 'an option word stands at its index')
-  assertCondition(isTableOptionWord({ word, table: options.table }), 'an option word is read as options')
+  assertCondition(isOptionWord(word), 'an option word is read as options')
   if (isLongOptionWord(word)) {
     return longOptionReading(options)
   }
@@ -286,12 +246,12 @@ function clusterReading(options: {
   const wordIndex = options.wordIndex
   const word = options.words[wordIndex]
   assertCondition(word !== undefined, 'a cluster word stands at its index')
-  const prefix = word.slice(0, PREFIX_LENGTH)
-  assertCondition(options.table.prefixes.includes(prefix), 'a cluster word starts with a prefix of its table')
-  const letters = Array.from(word.slice(PREFIX_LENGTH))
+  assertCondition(isOptionWord(word), 'a cluster word starts with a dash')
+  assertCondition(!isLongOptionWord(word), 'a cluster word is no long option')
+  const letters = Array.from(optionBody(word))
   const read: OptionItem[] = []
   for (const [letterIndex, letter] of letters.entries()) {
-    const name = `${prefix}${letter}`
+    const name = `${OPTION_PREFIX}${letter}`
     const rule = options.table.rules.get(name)
     if (rule === undefined) {
       return stopped({ options: read, end: { kind: OptionEndKind.unknown, name, wordIndex } })

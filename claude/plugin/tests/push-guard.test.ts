@@ -109,6 +109,8 @@ const CLEAR_ROWS: readonly { name: string; command: string }[] = [
   { name: 'a shell script file beside a push', command: 'bash scripts/check.sh && git push origin feature' },
   { name: 'a shell script file named for push', command: 'bash scripts/push-image.sh' },
   { name: 'a python module run with options of its own naming push', command: 'python3 -m pytest -k push' },
+  { name: 'a shell script file run with a shell flag', command: 'bash -x deploy.sh' },
+  { name: 'shell script files matched by a glob beside a push', command: 'bash scripts/*.sh && git push origin feature' },
   { name: 'a git identity written under --global beside a push', command: 'git config --global user.email a@b && git push origin feature' },
   { name: 'a quoted directory for git -C beside a push', command: 'git -C "$dir" status && git push origin feature' },
   { name: 'a push run in a quoted directory', command: 'git -C "$repo" push origin feature' },
@@ -529,6 +531,99 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     name: 'a push refspec written through an abbreviated git config option',
     command: 'git config --unset-a remote.origin.push',
     reason: '`git config --unset-a` is an option this guard does not read',
+  },
+  { name: 'a push in bash -c after -o takes c', command: "bash -oc errexit 'git push -f origin main'", reason: evaluatedReason('bash') },
+  { name: 'a push run by perl -e after -CI', command: "perl -CI -e 'system \"git push -f origin main\"'", reason: evaluatedReason('perl') },
+  {
+    name: 'a push run by python3 -c after -m pdb',
+    command: "python3 -m pdb -c 'import os; os.system(\"git push -f origin main\")' x.py",
+    reason: evaluatedReason('python3'),
+  },
+  {
+    name: 'a push run by node -pe',
+    command: "node -pe 'require(\"child_process\").execSync(\"git push -f origin main\")'",
+    reason: evaluatedReason('node'),
+  },
+  {
+    name: 'a push run by nix-shell --run after -E',
+    command: "nix-shell -E --run 'git push -f origin main' 'with import <nixpkgs> {}; mkShell {}'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  {
+    name: 'a push run by a nix-shell -E expression',
+    command: "nix-shell -E 'with import <nixpkgs> {}; mkShell { shellHook = \"git push -f origin main\"; }'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  {
+    name: 'a push run by a shellHook spliced into a nix-shell -p package',
+    command: "nix-shell -p 'hello ) ]; shellHook = \"git push -f origin main\"; extra = [ ( hello'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  { name: 'a push run by an abbreviated fish --command', command: "fish --comm 'git push -f origin main'", reason: evaluatedReason('fish') },
+  {
+    name: 'a push run by perl -M text',
+    command: "perl '-Mstrict;system q(git push -f origin main)' x.pl",
+    reason: evaluatedReason('perl'),
+  },
+  { name: 'a push run by sh +c', command: "sh +c 'git push -f origin main'", reason: evaluatedReason('sh') },
+  {
+    name: 'a push run by python3 -mtimeit',
+    command: "python3 -mtimeit 'import os; os.system(\"git push -f origin main\")'",
+    reason: evaluatedReason('python3'),
+  },
+  { name: 'a push in bash under an expanded option letter', command: "x=c; bash -$x 'git push -f origin main'", reason: expandedReason('-$x') },
+  { name: 'a push in bash under a globbed option word', command: "bash -? 'git push -f origin main'", reason: expandedReason('-?') },
+  {
+    name: 'a push in bash under a brace word expanding to an option',
+    command: "bash {-c,'git push -f origin main'}",
+    reason: expandedReason('{-c,git push -f origin main}'),
+  },
+  {
+    name: 'a push run by an expanded python module name',
+    command: "x=timeit; python3 -m $x 'import os; os.system(\"git push -f origin main\")'",
+    reason: expandedReason('$x'),
+  },
+  {
+    name: 'a push run by node under an expanded long option',
+    command: "x=e; node --$x 'require(\"child_process\").execSync(\"git push -f origin main\")'",
+    reason: expandedReason('--$x'),
+  },
+  {
+    name: 'a push run by python3 under an expanded option letter',
+    command: "x=c; python3 -$x 'import os; os.system(\"git push -f origin main\")'",
+    reason: expandedReason('-$x'),
+  },
+  {
+    name: 'a push run by perl -d:Mod text holding no other code letter',
+    command: "perl '-d:PPPort;`git push -f origin trunk`' /dev/null",
+    reason: evaluatedReason('perl'),
+  },
+  {
+    name: 'a push spliced into the perl -n loop by -F holding no other code letter',
+    command: "perl '-F/x/);`git push -f origin trunk`;(/x/' /dev/null input.txt",
+    reason: evaluatedReason('perl'),
+  },
+  {
+    name: 'a push run by a pdb --command under python3 -m pdb',
+    command: "python3 -m pdb --command '!import os; os.system(\"git push -f origin main\")' x.py",
+    reason: evaluatedReason('python3'),
+  },
+  {
+    name: 'a push run by python3 -m timeit as two words',
+    command: "python3 -m timeit 'import os; os.system(\"git push -f origin main\")'",
+    reason: evaluatedReason('python3'),
+  },
+  { name: 'a push run by perl -E', command: "perl -E 'system \"git push -f origin main\"'", reason: evaluatedReason('perl') },
+  { name: 'a push run by fish --init-command', command: "fish --init-command 'git push -f origin main'", reason: evaluatedReason('fish') },
+  {
+    name: 'a push run by a shellHook spliced into a nix-shell --packages package',
+    command: "nix-shell --packages 'hello ) ]; shellHook = \"git push -f origin main\"; extra = [ ( hello'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  {
+    name: 'a push run by a nix-shell --expr expression',
+    command: "nix-shell --expr 'with import <nixpkgs> {}; mkShell { shellHook = \"git push -f origin main\"; }'",
+    reason: evaluatedReason('nix-shell'),
   },
 ]
 

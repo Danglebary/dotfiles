@@ -1,17 +1,19 @@
 import { assertCondition, unreachable } from './assert'
 import type { OptionItem, OptionTable } from './command-options'
 import {
-  dashPrefixes,
+  LONG_OPTION_PREFIX,
+  OPTION_PREFIX,
   OptionEndKind,
   OptionItemKind,
   OptionValueKind,
+  optionName,
   optionReading,
   optionTable,
 } from './command-options'
 import type { FilterReading } from './filter-programs'
 import { awkReading, FilterReadingKind, sedReading } from './filter-programs'
 import type { ShellSegment, ShellWord } from './shell-words'
-import { programName, ShellReadingKind, shellReading } from './shell-words'
+import { BRACE_CHARACTERS, GLOB_CHARACTERS, programName, ShellReadingKind, shellReading } from './shell-words'
 
 const PUSH_WORD = 'push'
 const CONFIG_WORD = 'config'
@@ -26,11 +28,8 @@ const CONFIG_REASON = '`git config` sets git configuration, which can change wha
 const CONFIG_SET_VERB = 'set'
 const PIPELINE_LENGTH_MAX = 4096
 const CONFIG_OWNER = 'git config'
-const POSIX_FLAG_LETTERS = 'abCefhimnuvxcs'
-const BASH_FLAG_LETTERS = 'abefhkmnptuvxBCEHPTilrsDc'
-const DASH_FLAG_LETTERS = 'aCefnuvxIimqVEbcsl'
-const ZSH_FLAG_LETTERS = '0123456789BCDEFGHIJKLMNOPQRSTUVWXYZaefghiklmnprstuvwxyc'
-const KSH_FLAG_LETTERS = 'cilrsDEabefhkmnptuvxBCGH'
+const MODULE_LETTER = 'm'
+const SHELL_PLUS_PREFIX = '+'
 const QUOTING_PATTERN = /['"\\]/g
 const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/
 const WHITESPACE_PATTERN = /\s+/
@@ -61,8 +60,8 @@ const branchPrefixes: readonly string[] = ['refs/heads/', 'heads/']
 const currentBranchNames: readonly string[] = ['HEAD', '@']
 const prefixWords: readonly string[] = ['{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until']
 const testWords: readonly string[] = ['[', '[[']
-const signPrefixes: readonly string[] = ['-', '+']
-const shellCommandOptions: readonly string[] = ['-c', '+c']
+const shellPrefixes: readonly string[] = [OPTION_PREFIX, SHELL_PLUS_PREFIX]
+const dashPrefixes: readonly string[] = [OPTION_PREFIX]
 const dataCommands: readonly string[] = [
   'cat',
   'tail',
@@ -165,8 +164,6 @@ const configTable = optionTable({
   ],
   required: ['-f', '--file', '--blob', '-t', '--type', '--default', '--comment', '--value', '--url'],
   optional: [],
-  ending: [],
-  prefixes: dashPrefixes,
   isInterleaved: true,
 })
 const configWritingVerbs: readonly string[] = ['unset', 'rename-section', 'remove-section', 'edit']
@@ -181,7 +178,7 @@ const runners: ReadonlyMap<string, Runner> = new Map([
   [
     'nohup',
     {
-      table: optionTable({ flags: [], required: [], optional: [], ending: [], prefixes: dashPrefixes, isInterleaved: false }),
+      table: optionTable({ flags: [], required: [], optional: [], isInterleaved: false }),
       operandCount: 0,
     },
   ],
@@ -192,8 +189,6 @@ const runners: ReadonlyMap<string, Runner> = new Map([
         flags: ['-c', '-l'],
         required: ['-a'],
         optional: [],
-        ending: [],
-        prefixes: dashPrefixes,
         isInterleaved: false,
       }),
       operandCount: 0,
@@ -206,8 +201,6 @@ const runners: ReadonlyMap<string, Runner> = new Map([
         flags: ['-p', '-v', '-V'],
         required: [],
         optional: [],
-        ending: [],
-        prefixes: dashPrefixes,
         isInterleaved: false,
       }),
       operandCount: 0,
@@ -220,8 +213,6 @@ const runners: ReadonlyMap<string, Runner> = new Map([
         flags: [],
         required: ['-n', '--adjustment'],
         optional: [],
-        ending: [],
-        prefixes: dashPrefixes,
         isInterleaved: false,
       }),
       operandCount: 0,
@@ -234,8 +225,6 @@ const runners: ReadonlyMap<string, Runner> = new Map([
         flags: ['-v', '--verbose', '--foreground', '--preserve-status'],
         required: ['-s', '--signal', '-k', '--kill-after'],
         optional: [],
-        ending: [],
-        prefixes: dashPrefixes,
         isInterleaved: false,
       }),
       operandCount: 1,
@@ -248,8 +237,6 @@ const runners: ReadonlyMap<string, Runner> = new Map([
         flags: ['-i', '--ignore-environment'],
         required: ['-u', '--unset', '-C', '--chdir'],
         optional: [],
-        ending: [],
-        prefixes: dashPrefixes,
         isInterleaved: false,
       }),
       operandCount: 0,
@@ -280,8 +267,6 @@ const gitGlobalTable = optionTable({
   ],
   required: ['-C', '--git-dir', '--work-tree', '--attr-source', ...configOptions],
   optional: [],
-  ending: [],
-  prefixes: dashPrefixes,
   isInterleaved: false,
 })
 const pushTable = optionTable({
@@ -323,8 +308,6 @@ const pushTable = optionTable({
   ],
   required: ['-o', '--push-option', '--recurse-submodules'],
   optional: ['--force-with-lease', '--signed'],
-  ending: [],
-  prefixes: dashPrefixes,
   isInterleaved: true,
 })
 
@@ -332,7 +315,7 @@ const EvaluationKind = {
   options: 'options',
   words: 'words',
   always: 'always',
-  shell: 'shell',
+  codeOptions: 'codeOptions',
   sed: 'sed',
   awk: 'awk',
 } as const
@@ -342,364 +325,93 @@ type Evaluation =
       readonly kind: typeof EvaluationKind.options
       readonly table: OptionTable
       readonly evaluating: readonly string[]
+      readonly operandEvaluating: readonly string[]
     }
   | { readonly kind: typeof EvaluationKind.words; readonly words: readonly string[] }
   | { readonly kind: typeof EvaluationKind.always }
-  | { readonly kind: typeof EvaluationKind.shell; readonly table: OptionTable; readonly evaluating: readonly string[] }
+  | {
+      readonly kind: typeof EvaluationKind.codeOptions
+      readonly prefixes: readonly string[]
+      readonly letters: readonly string[]
+      readonly longOptions: readonly string[]
+      readonly modules: readonly string[]
+    }
   | { readonly kind: typeof EvaluationKind.sed }
   | { readonly kind: typeof EvaluationKind.awk }
 
 type Evaluator = { readonly evaluation: Evaluation; readonly isStdinCode: boolean }
 
 const alwaysEvaluation: Evaluation = { kind: EvaluationKind.always }
-const shEvaluator: Evaluator = {
-  evaluation: {
-    kind: EvaluationKind.shell,
-    table: optionTable({
-      flags: signedOptionNames(POSIX_FLAG_LETTERS),
-      required: signedOptionNames('o'),
-      optional: [],
-      ending: [],
-      prefixes: signPrefixes,
-      isInterleaved: false,
-    }),
-    evaluating: shellCommandOptions,
-  },
-  isStdinCode: true,
-}
-const bashEvaluator: Evaluator = {
-  evaluation: {
-    kind: EvaluationKind.shell,
-    table: optionTable({
-      flags: [
-        ...signedOptionNames(BASH_FLAG_LETTERS),
-        '--debug',
-        '--debugger',
-        '--dump-po-strings',
-        '--dump-strings',
-        '--help',
-        '--login',
-        '--noediting',
-        '--noprofile',
-        '--norc',
-        '--posix',
-        '--pretty-print',
-        '--restricted',
-        '--verbose',
-        '--version',
-      ],
-      required: [...signedOptionNames('oO'), '--init-file', '--rcfile'],
-      optional: [],
-      ending: [],
-      prefixes: signPrefixes,
-      isInterleaved: false,
-    }),
-    evaluating: shellCommandOptions,
-  },
-  isStdinCode: true,
-}
-const dashEvaluator: Evaluator = {
-  evaluation: {
-    kind: EvaluationKind.shell,
-    table: optionTable({
-      flags: signedOptionNames(DASH_FLAG_LETTERS),
-      required: signedOptionNames('o'),
-      optional: [],
-      ending: [],
-      prefixes: signPrefixes,
-      isInterleaved: false,
-    }),
-    evaluating: shellCommandOptions,
-  },
-  isStdinCode: true,
-}
-const zshEvaluator: Evaluator = {
-  evaluation: {
-    kind: EvaluationKind.shell,
-    table: optionTable({
-      flags: [...signedOptionNames(ZSH_FLAG_LETTERS), '--help', '--version'],
-      required: [...signedOptionNames('o'), '--emulate'],
-      optional: [],
-      ending: [],
-      prefixes: signPrefixes,
-      isInterleaved: false,
-    }),
-    evaluating: shellCommandOptions,
-  },
-  isStdinCode: true,
-}
-const kshEvaluator: Evaluator = {
-  evaluation: {
-    kind: EvaluationKind.shell,
-    table: optionTable({
-      flags: signedOptionNames(KSH_FLAG_LETTERS),
-      required: [...signedOptionNames('o'), '-R', '-T'],
-      optional: [],
-      ending: [],
-      prefixes: signPrefixes,
-      isInterleaved: false,
-    }),
-    evaluating: shellCommandOptions,
-  },
+const shellEvaluator: Evaluator = {
+  evaluation: { kind: EvaluationKind.codeOptions, prefixes: shellPrefixes, letters: ['c'], longOptions: [], modules: [] },
   isStdinCode: true,
 }
 const fishEvaluator: Evaluator = {
   evaluation: {
-    kind: EvaluationKind.shell,
-    table: optionTable({
-      flags: [
-        '-i',
-        '--interactive',
-        '-l',
-        '--login',
-        '-N',
-        '--no-config',
-        '-n',
-        '--no-execute',
-        '-P',
-        '--private',
-        '--print-rusage-self',
-        '--print-debug-categories',
-        '-v',
-        '--version',
-        '-h',
-        '--help',
-      ],
-      required: [
-        '-c',
-        '--command',
-        '-C',
-        '--init-command',
-        '-d',
-        '--debug',
-        '-o',
-        '--debug-output',
-        '-p',
-        '--profile',
-        '--profile-startup',
-        '-f',
-        '--features',
-      ],
-      optional: [],
-      ending: [],
-      prefixes: dashPrefixes,
-      isInterleaved: false,
-    }),
-    evaluating: ['-c', '--command', '-C', '--init-command'],
+    kind: EvaluationKind.codeOptions,
+    prefixes: dashPrefixes,
+    letters: ['c', 'C'],
+    longOptions: ['--command', '--init-command'],
+    modules: [],
   },
+  isStdinCode: true,
+}
+const pythonEvaluator: Evaluator = {
+  evaluation: {
+    kind: EvaluationKind.codeOptions,
+    prefixes: dashPrefixes,
+    letters: ['c'],
+    longOptions: [],
+    modules: ['pdb', 'timeit'],
+  },
+  isStdinCode: true,
+}
+const javaScriptEvaluator: Evaluator = {
+  evaluation: {
+    kind: EvaluationKind.codeOptions,
+    prefixes: dashPrefixes,
+    letters: ['e', 'p'],
+    longOptions: ['--eval', '--print'],
+    modules: [],
+  },
+  isStdinCode: true,
+}
+const perlEvaluator: Evaluator = {
+  evaluation: {
+    kind: EvaluationKind.codeOptions,
+    prefixes: dashPrefixes,
+    letters: ['e', 'E', 'M', 'm', 'd', 'F'],
+    longOptions: [],
+    modules: [],
+  },
+  isStdinCode: true,
+}
+const rubyEvaluator: Evaluator = {
+  evaluation: { kind: EvaluationKind.codeOptions, prefixes: dashPrefixes, letters: ['e'], longOptions: [], modules: [] },
   isStdinCode: true,
 }
 const sourceEvaluator: Evaluator = {
   evaluation: {
-    kind: EvaluationKind.shell,
-    table: optionTable({ flags: [], required: ['-p'], optional: [], ending: [], prefixes: dashPrefixes, isInterleaved: false }),
+    kind: EvaluationKind.options,
+    table: optionTable({ flags: [], required: ['-p'], optional: [], isInterleaved: false }),
     evaluating: [],
+    operandEvaluating: [],
   },
   isStdinCode: true,
 }
 const commandRunnerEvaluator: Evaluator = { evaluation: alwaysEvaluation, isStdinCode: true }
 const sedEvaluator: Evaluator = { evaluation: { kind: EvaluationKind.sed }, isStdinCode: false }
 const awkEvaluator: Evaluator = { evaluation: { kind: EvaluationKind.awk }, isStdinCode: false }
-const pythonEvaluation: Evaluation = {
-  kind: EvaluationKind.options,
-  table: optionTable({
-    flags: [
-      '-b',
-      '-B',
-      '-d',
-      '-E',
-      '-h',
-      '-?',
-      '--help',
-      '--help-env',
-      '--help-xoptions',
-      '--help-all',
-      '-i',
-      '-I',
-      '-O',
-      '-P',
-      '-q',
-      '-s',
-      '-S',
-      '-u',
-      '-v',
-      '-V',
-      '--version',
-      '-x',
-    ],
-    required: ['-c', '-m', '-W', '-X', '--check-hash-based-pycs'],
-    optional: [],
-    ending: ['-c', '-m'],
-    prefixes: dashPrefixes,
-    isInterleaved: false,
-  }),
-  evaluating: ['-c'],
-}
-const pythonEvaluator: Evaluator = { evaluation: pythonEvaluation, isStdinCode: true }
-const nodeEvaluation: Evaluation = {
-  kind: EvaluationKind.options,
-  table: optionTable({
-    flags: [
-      '-i',
-      '--interactive',
-      '-c',
-      '--check',
-      '-v',
-      '--version',
-      '-h',
-      '--help',
-      '--watch',
-      '--test',
-      '--enable-source-maps',
-      '--no-warnings',
-      '--no-deprecation',
-      '--trace-warnings',
-      '--trace-deprecation',
-      '--expose-gc',
-      '--experimental-strip-types',
-      '--experimental-vm-modules',
-      '--preserve-symlinks',
-      '--abort-on-uncaught-exception',
-    ],
-    required: [
-      '-e',
-      '--eval',
-      '-p',
-      '--print',
-      '-r',
-      '--require',
-      '-C',
-      '--conditions',
-      '--import',
-      '--input-type',
-      '--loader',
-      '--experimental-loader',
-      '--env-file',
-      '--max-old-space-size',
-      '--stack-size',
-      '--title',
-      '--unhandled-rejections',
-    ],
-    optional: ['--inspect', '--inspect-brk', '--inspect-wait'],
-    ending: [],
-    prefixes: dashPrefixes,
-    isInterleaved: false,
-  }),
-  evaluating: ['-e', '--eval', '-p', '--print'],
-}
-const bunEvaluation: Evaluation = {
-  kind: EvaluationKind.options,
-  table: optionTable({
-    flags: ['-b', '--bun', '--watch', '--hot', '--smol', '--silent', '-v', '--version', '-h', '--help', '--revision', '-i'],
-    required: ['-e', '--eval', '-p', '--print', '-r', '--preload', '--cwd', '--env-file', '-c', '--config', '--install'],
-    optional: ['--inspect', '--inspect-brk', '--inspect-wait'],
-    ending: [],
-    prefixes: dashPrefixes,
-    isInterleaved: false,
-  }),
-  evaluating: ['-e', '--eval', '-p', '--print'],
-}
-const perlEvaluation: Evaluation = {
-  kind: EvaluationKind.options,
-  table: optionTable({
-    flags: [
-      '-0',
-      '-a',
-      '-C',
-      '-c',
-      '-d',
-      '-D',
-      '-f',
-      '-F',
-      '-g',
-      '-h',
-      '-i',
-      '-l',
-      '-m',
-      '-M',
-      '-n',
-      '-p',
-      '-s',
-      '-S',
-      '-t',
-      '-T',
-      '-u',
-      '-U',
-      '-v',
-      '-V',
-      '-w',
-      '-W',
-      '-x',
-      '-X',
-    ],
-    required: ['-e', '-E', '-I'],
-    optional: [],
-    ending: [],
-    prefixes: dashPrefixes,
-    isInterleaved: false,
-  }),
-  evaluating: ['-e', '-E'],
-}
-const rubyEvaluation: Evaluation = {
-  kind: EvaluationKind.options,
-  table: optionTable({
-    flags: [
-      '-0',
-      '-a',
-      '-c',
-      '-d',
-      '--debug',
-      '-F',
-      '-h',
-      '--help',
-      '-i',
-      '-l',
-      '-n',
-      '-p',
-      '-s',
-      '-S',
-      '-v',
-      '--verbose',
-      '--version',
-      '--copyright',
-      '-w',
-      '-W',
-      '-x',
-      '--yjit',
-      '--jit',
-    ],
-    required: [
-      '-e',
-      '-E',
-      '--encoding',
-      '-C',
-      '-I',
-      '-r',
-      '--disable',
-      '--enable',
-      '--external-encoding',
-      '--internal-encoding',
-      '--backtrace-limit',
-      '--dump',
-    ],
-    optional: [],
-    ending: [],
-    prefixes: dashPrefixes,
-    isInterleaved: false,
-  }),
-  evaluating: ['-e'],
-}
 const suEvaluation: Evaluation = {
   kind: EvaluationKind.options,
   table: optionTable({
     flags: ['-f', '--fast', '-l', '--login', '-m', '-p', '--preserve-environment', '-P', '--pty', '-h', '--help', '-V', '--version'],
     required: ['-c', '--command', '--session-command', '-g', '--group', '-G', '--supp-group', '-s', '--shell', '-w', '--whitelist-environment'],
     optional: [],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['-c', '--command', '--session-command'],
+  operandEvaluating: [],
 }
 const scriptEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -724,11 +436,10 @@ const scriptEvaluation: Evaluation = {
       '--output-limit',
     ],
     optional: ['-t', '--timing'],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['-c', '--command'],
+  operandEvaluating: [],
 }
 const nixShellEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -748,18 +459,19 @@ const nixShellEvaluation: Evaluation = {
       '--quiet',
       '-Q',
       '--no-build-output',
+      '-E',
+      '--expr',
       '--fallback',
       '--repair',
       '--help',
       '--version',
     ],
-    required: ['--run', '--command', '-E', '--expr', '-A', '--attr', '-I', '--include', '-i', '--keep', '-j', '--max-jobs', '--cores'],
+    required: ['--run', '--command', '-A', '--attr', '-I', '--include', '-i', '--keep', '-j', '--max-jobs', '--cores'],
     optional: [],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
-  evaluating: ['--run', '--command', '-E', '--expr'],
+  evaluating: ['--run', '--command'],
+  operandEvaluating: ['-p', '--packages', '-E', '--expr'],
 }
 const manEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -837,23 +549,22 @@ const manEvaluation: Evaluation = {
       '--preprocessor',
     ],
     optional: ['-H', '--html', '-T', '--troff-device', '-X', '--gxditview', '--warnings'],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['-P', '--pager', '-H', '--html'],
+  operandEvaluating: [],
 }
 const programEvaluators: ReadonlyMap<string, Evaluator> = new Map([
-  ['sh', shEvaluator],
+  ['sh', shellEvaluator],
   ['su', { evaluation: suEvaluation, isStdinCode: true }],
   ['script', { evaluation: scriptEvaluation, isStdinCode: true }],
   ['nix-shell', { evaluation: nixShellEvaluation, isStdinCode: true }],
   ['flock', commandRunnerEvaluator],
   ['tmux', commandRunnerEvaluator],
-  ['bash', bashEvaluator],
-  ['zsh', zshEvaluator],
-  ['dash', dashEvaluator],
-  ['ksh', kshEvaluator],
+  ['bash', shellEvaluator],
+  ['zsh', shellEvaluator],
+  ['dash', shellEvaluator],
+  ['ksh', shellEvaluator],
   ['fish', fishEvaluator],
   ['eval', commandRunnerEvaluator],
   ['source', sourceEvaluator],
@@ -866,11 +577,11 @@ const programEvaluators: ReadonlyMap<string, Evaluator> = new Map([
   ['xargs', commandRunnerEvaluator],
   ['python', pythonEvaluator],
   ['python3', pythonEvaluator],
-  ['node', { evaluation: nodeEvaluation, isStdinCode: true }],
-  ['bun', { evaluation: bunEvaluation, isStdinCode: true }],
+  ['node', javaScriptEvaluator],
+  ['bun', javaScriptEvaluator],
   ['deno', { evaluation: { kind: EvaluationKind.words, words: ['eval'] }, isStdinCode: true }],
-  ['perl', { evaluation: perlEvaluation, isStdinCode: true }],
-  ['ruby', { evaluation: rubyEvaluation, isStdinCode: true }],
+  ['perl', perlEvaluator],
+  ['ruby', rubyEvaluator],
   [
     'find',
     { evaluation: { kind: EvaluationKind.words, words: ['-exec', '-execdir', '-ok', '-okdir'] }, isStdinCode: false },
@@ -940,11 +651,10 @@ const rebaseEvaluation: Evaluation = {
     ],
     required: ['-x', '--exec', '--onto', '-s', '--strategy', '-X', '--strategy-option', '--empty', '--whitespace', '-C'],
     optional: ['-r', '--rebase-merges', '-S', '--gpg-sign'],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['-x', '--exec'],
+  operandEvaluating: [],
 }
 const difftoolEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -972,11 +682,10 @@ const difftoolEvaluation: Evaluation = {
     ],
     required: ['-x', '--extcmd', '-t', '--tool'],
     optional: [],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['-x', '--extcmd'],
+  operandEvaluating: [],
 }
 const grepEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -1056,11 +765,10 @@ const grepEvaluation: Evaluation = {
       '--max-count',
     ],
     optional: ['-O', '--open-files-in-pager', '--color'],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['-O', '--open-files-in-pager'],
+  operandEvaluating: [],
 }
 const cloneEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -1120,11 +828,10 @@ const cloneEvaluation: Evaluation = {
       '--ref-format',
     ],
     optional: ['--recurse-submodules', '--recursive'],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['-u', '--upload-pack'],
+  operandEvaluating: [],
 }
 const fetchEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -1192,11 +899,10 @@ const fetchEvaluation: Evaluation = {
       '--filter',
     ],
     optional: ['--recurse-submodules'],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['--upload-pack'],
+  operandEvaluating: [],
 }
 const pullEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -1271,11 +977,10 @@ const pullEvaluation: Evaluation = {
       '--cleanup',
     ],
     optional: ['-r', '--rebase', '--log', '-S', '--gpg-sign', '--recurse-submodules'],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['--upload-pack'],
+  operandEvaluating: [],
 }
 const lsRemoteEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -1283,11 +988,10 @@ const lsRemoteEvaluation: Evaluation = {
     flags: ['-h', '--heads', '-b', '--branches', '-t', '--tags', '--refs', '-q', '--quiet', '--exit-code', '--get-url', '--symref'],
     required: ['--upload-pack', '--sort', '-o', '--server-option'],
     optional: [],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['--upload-pack'],
+  operandEvaluating: [],
 }
 const archiveEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -1295,11 +999,10 @@ const archiveEvaluation: Evaluation = {
     flags: ['-l', '--list', '-v', '--verbose', '--worktree-attributes', '-0', '-1', '-2', '-3', '-4', '-5', '-6', '-7', '-8', '-9'],
     required: ['--exec', '--remote', '--format', '--prefix', '-o', '--output', '--add-file', '--add-virtual-file', '--mtime'],
     optional: [],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['--exec'],
+  operandEvaluating: [],
 }
 const fetchPackEvaluation: Evaluation = {
   kind: EvaluationKind.options,
@@ -1321,11 +1024,10 @@ const fetchPackEvaluation: Evaluation = {
     ],
     required: ['--upload-pack', '--exec', '--depth', '--shallow-since', '--shallow-exclude'],
     optional: [],
-    ending: [],
-    prefixes: dashPrefixes,
     isInterleaved: true,
   }),
   evaluating: ['--upload-pack', '--exec'],
+  operandEvaluating: [],
 }
 const gitEvaluators: ReadonlyMap<string, Evaluator> = new Map([
   ['rebase', { evaluation: rebaseEvaluation, isStdinCode: false }],
@@ -1620,13 +1322,8 @@ function evaluationReading(options: { readonly evaluation: Evaluation; readonly 
       const evaluating: EvaluationReading = { kind: EvaluationReadingKind.evaluating, words: operands }
       return evaluating
     }
-    case EvaluationKind.shell:
-      return optionEvaluationReading({
-        table: evaluation.table,
-        evaluating: evaluation.evaluating,
-        isOperandEvaluated: true,
-        operands,
-      })
+    case EvaluationKind.codeOptions:
+      return codeOptionEvaluationReading({ evaluation, operands })
     case EvaluationKind.sed: {
       const reading = sedReading(texts)
       return filterEvaluationReading({ reading, operands })
@@ -1636,12 +1333,7 @@ function evaluationReading(options: { readonly evaluation: Evaluation; readonly 
       return filterEvaluationReading({ reading, operands })
     }
     case EvaluationKind.options:
-      return optionEvaluationReading({
-        table: evaluation.table,
-        evaluating: evaluation.evaluating,
-        isOperandEvaluated: false,
-        operands,
-      })
+      return optionEvaluationReading({ evaluation, operands })
     case EvaluationKind.words:
       return wordEvaluationReading({ evaluation, operands })
     default:
@@ -1651,26 +1343,24 @@ function evaluationReading(options: { readonly evaluation: Evaluation; readonly 
 }
 
 function optionEvaluationReading(options: {
-  readonly table: OptionTable
-  readonly evaluating: readonly string[]
-  readonly isOperandEvaluated: boolean
+  readonly evaluation: Extract<Evaluation, { readonly kind: typeof EvaluationKind.options }>
   readonly operands: readonly ShellWord[]
 }): EvaluationReading {
-  const evaluating = options.evaluating
+  const evaluation = options.evaluation
+  const evaluating = evaluation.evaluating
   const operands = options.operands
   const texts = Array.from(operands, wordText)
-  const reading = optionReading({ words: texts, table: options.table })
+  const reading = optionReading({ words: texts, table: evaluation.table })
   const words: ShellWord[] = []
   const operandWords: ShellWord[] = []
   let isEvaluating = false
+  let isOperandEvaluated = false
   for (const item of reading.items) {
     switch (item.kind) {
       case OptionItemKind.operand: {
         const operand = operands[item.wordIndex]
         assertCondition(operand !== undefined, 'an operand index names an operand')
-        if (options.isOperandEvaluated) {
-          operandWords.push(operand)
-        }
+        operandWords.push(operand)
         break
       }
       case OptionItemKind.option:
@@ -1680,6 +1370,11 @@ function optionEvaluationReading(options: {
           for (const word of valueWords) {
             words.push(word)
           }
+        }
+        if (evaluation.operandEvaluating.includes(item.name)) {
+          assertCondition(item.value.kind === OptionValueKind.absent, 'an option evaluating the operands is a flag')
+          isEvaluating = true
+          isOperandEvaluated = true
         }
         break
       default:
@@ -1709,10 +1404,13 @@ function optionEvaluationReading(options: {
       return unreachable(end)
   }
   if (!isEvaluating) {
+    assertCondition(!isOperandEvaluated, 'evaluated operands make an evaluating reading')
     return { kind: EvaluationReadingKind.inert }
   }
-  for (const word of operandWords) {
-    words.push(word)
+  if (isOperandEvaluated) {
+    for (const word of operandWords) {
+      words.push(word)
+    }
   }
   return { kind: EvaluationReadingKind.evaluating, words }
 }
@@ -1783,16 +1481,118 @@ function isUnassigning(word: ShellWord) {
   return !ASSIGNMENT_PATTERN.test(word.text)
 }
 
-function signedOptionNames(letters: string) {
-  assertCondition(letters.length > 0, 'a signed option is named by at least one letter')
-  const names: string[] = []
-  for (const letter of letters) {
-    for (const prefix of signPrefixes) {
-      names.push(`${prefix}${letter}`)
+function codeOptionEvaluationReading(options: {
+  readonly evaluation: Extract<Evaluation, { readonly kind: typeof EvaluationKind.codeOptions }>
+  readonly operands: readonly ShellWord[]
+}): EvaluationReading {
+  const evaluation = options.evaluation
+  const operands = options.operands
+  assertCondition(evaluation.prefixes.length > 0, 'a code option scan names a prefix')
+  assertCondition(evaluation.prefixes.includes(OPTION_PREFIX), 'a code option scan reads dash options')
+  for (const [index, operand] of operands.entries()) {
+    const following = operands[index + 1]
+    const isCode = isCodeOption({ evaluation, word: operand, following })
+    if (isCode) {
+      return { kind: EvaluationReadingKind.evaluating, words: operands }
     }
   }
-  assertCondition(names.length === letters.length * signPrefixes.length, 'each letter is named under each sign')
-  return names
+  return { kind: EvaluationReadingKind.inert }
+}
+
+function isCodeOption(options: {
+  readonly evaluation: Extract<Evaluation, { readonly kind: typeof EvaluationKind.codeOptions }>
+  readonly word: ShellWord
+  readonly following: ShellWord | undefined
+}) {
+  const evaluation = options.evaluation
+  const text = options.word.text
+  for (const prefix of evaluation.prefixes) {
+    assertCondition(prefix.length === OPTION_PREFIX.length, `a code option prefix is one character: ${prefix}`)
+  }
+  for (const letter of evaluation.letters) {
+    assertCondition(letter.length === 1, `a code option letter is one character: ${letter}`)
+  }
+  if (!options.word.isLiteral) {
+    if (isExpandedCodeOption({ prefixes: evaluation.prefixes, word: options.word })) {
+      return true
+    }
+  }
+  if (text.startsWith(LONG_OPTION_PREFIX)) {
+    return isCodeLongOption({ longOptions: evaluation.longOptions, text })
+  }
+  const prefix = text.slice(0, OPTION_PREFIX.length)
+  if (!evaluation.prefixes.includes(prefix)) {
+    return false
+  }
+  assertCondition(text.startsWith(prefix), 'a code option word starts with its prefix')
+  const letters = Array.from(text.slice(prefix.length))
+  for (const letter of letters) {
+    if (evaluation.letters.includes(letter)) {
+      return true
+    }
+  }
+  if (prefix === OPTION_PREFIX) {
+    return isCodeModule({ modules: evaluation.modules, letters, following: options.following })
+  }
+  return false
+}
+
+function isCodeLongOption(options: { readonly longOptions: readonly string[]; readonly text: string }) {
+  assertCondition(options.text.startsWith(LONG_OPTION_PREFIX), 'a long option word starts with a double dash')
+  const name = optionName(options.text)
+  if (name.length <= LONG_OPTION_PREFIX.length) {
+    return false
+  }
+  for (const longOption of options.longOptions) {
+    assertCondition(longOption.startsWith(LONG_OPTION_PREFIX), `a code long option starts with a double dash: ${longOption}`)
+    if (longOption.startsWith(name)) {
+      return true
+    }
+  }
+  return false
+}
+
+function isExpandedCodeOption(options: { readonly prefixes: readonly string[]; readonly word: ShellWord }) {
+  const text = options.word.text
+  assertCondition(!options.word.isLiteral, 'an expanded code option is read from an expanded word')
+  assertCondition(options.prefixes.length > 0, 'an expanded code option is read against a prefix')
+  for (const prefix of options.prefixes) {
+    if (text.startsWith(prefix)) {
+      return true
+    }
+  }
+  const first = text.at(0)
+  assertCondition(first !== undefined, 'an expanded word holds the text that expands')
+  if (GLOB_CHARACTERS.includes(first)) {
+    return true
+  }
+  return BRACE_CHARACTERS.includes(first)
+}
+
+function isCodeModule(options: {
+  readonly modules: readonly string[]
+  readonly letters: readonly string[]
+  readonly following: ShellWord | undefined
+}) {
+  const letters = options.letters
+  const moduleIndex = letters.indexOf(MODULE_LETTER)
+  if (moduleIndex < 0) {
+    return false
+  }
+  const restLetters = letters.slice(moduleIndex + 1)
+  if (restLetters.length > 0) {
+    const rest = restLetters.join('')
+    return options.modules.includes(rest)
+  }
+  assertCondition(letters.at(-1) === MODULE_LETTER, 'a module letter with no rest ends its word')
+  const following = options.following
+  if (following === undefined) {
+    return false
+  }
+  if (!following.isLiteral) {
+    return true
+  }
+  return options.modules.includes(following.text)
 }
 
 function joinedText(words: readonly ShellWord[]) {

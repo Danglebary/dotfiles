@@ -1,5 +1,5 @@
 import { assertCondition, unreachable } from './assert'
-import { dashPrefixes, isOptionWord, OptionItemKind, optionBody, optionReading, optionTable } from './command-options'
+import { isOptionWord, OptionItemKind, optionBody, optionReading, optionTable } from './command-options'
 import type { ShellSegment, ShellWord } from './shell-words'
 import { programName, ShellReadingKind, shellReading } from './shell-words'
 
@@ -87,8 +87,6 @@ const lookupTable = optionTable({
     '--signal',
   ],
   optional: [],
-  ending: [],
-  prefixes: dashPrefixes,
   isInterleaved: true,
 })
 const signalNames: readonly string[] = [

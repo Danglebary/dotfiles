@@ -1,6 +1,6 @@
 import { assertCondition, unreachable } from './assert'
 import type { OptionItem } from './command-options'
-import { dashPrefixes, OptionEndKind, OptionItemKind, OptionValueKind, optionReading, optionTable } from './command-options'
+import { OptionEndKind, OptionItemKind, OptionValueKind, optionReading, optionTable } from './command-options'
 
 const SED_SEPARATORS = ' \t\n;{}!'
 const SED_ADDRESS_NUMBER_PATTERN = /[0-9$~+]/
@@ -55,8 +55,6 @@ const sedTable = optionTable({
   ],
   required: [...sedScriptOptions, ...sedFileOptions, '-l', '--line-length'],
   optional: ['-i', '--in-place'],
-  ending: [],
-  prefixes: dashPrefixes,
   isInterleaved: true,
 })
 const awkFileOptions: readonly string[] = ['-f', '--file']
@@ -64,8 +62,6 @@ const awkTable = optionTable({
   flags: [],
   required: [...awkFileOptions, '-F', '-v'],
   optional: [],
-  ending: [],
-  prefixes: dashPrefixes,
   isInterleaved: false,
 })
 
