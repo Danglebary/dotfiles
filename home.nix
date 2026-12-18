@@ -188,14 +188,8 @@ let
     - **Merging is gated on my go-ahead, every time.** Offer a merge when the work is ready, and run it when I say so — never on your own judgment, and a go-ahead for one merge does not carry to the next. The `permissions.ask` entry for `gh pr merge`, which the dotfiles module's `claudeHome.mergeApproval.enable` writes into the overlay settings beside this rule, is the mechanical backstop: the harness prompts before the command runs whatever the session's permission mode.
   '';
 
-  personalGuide.git = ''
-    - **A commit in a repository holding a Histra store carries the trailers that repository's ledger guide declares.** The schema is Histra's.
-  '';
-  personalGuide.machines = ''
-    # Machines
-
-    - **My home server and my gaming PC each run the NixOS configuration in a repository of their own, and both checkouts stand on homelab-hl15.** homelab-hl15, the home server, runs `github.com/Danglebary/homelab`, checked out at `/opt/homelab`. inference-7900xtx, the gaming PC serving local models, runs `github.com/Danglebary/inference-7900xtx`, checked out at `/home/admin/projects/inference-7900xtx` and deployed from homelab-hl15. Each repository's `AGENTS.md` says how a change to it is built and rolled out.
-  '';
+  personalGuide.git = builtins.readFile ./claude/personal/guide/git.md;
+  personalGuide.machines = builtins.readFile ./claude/personal/guide/machines.md;
 
   defaultBranchSettings.autoMode.allow = [
     "Own Repository Merges: Running gh pr merge --merge on a pull request the session opened, in a repository under github.com/Danglebary or github.com/histra-dev, is allowed once the pull request's checks pass, except in a repository whose merges go through a merge verb of its own, which today is histra-dev/histra, merged through just workstream merge. Running gh pr merge with --admin, --squash, or --rebase stays outside this rule. The user does not review pull requests in their personal repositories and has dropped the go-ahead on merging them."
@@ -204,37 +198,9 @@ let
     - **Landing your work on the default branch of my repositories is upkeep, done without asking.** These are the repositories under `github.com/Danglebary` and `github.com/histra-dev`. Merge the pull request you opened once its checks pass on its head, or, where the repository runs none, once its own gate passed locally on that head, through the repository's merge verb where it has one, such as `just workstream merge`, and through `gh pr merge --merge` otherwise. Push the default branch where the push fast-forwards the remote to a head whose gate passed.
   '';
 
-  personalReplacements.comments = ''
-    # Comments
+  personalReplacements.comments = builtins.readFile ./claude/personal/replacements/comments.md;
 
-    This topic decides what may be written *about* code, and it holds every rule on a comment's form. A topic or a language's rules file whose rule owes a comment keeps that obligation beside its subject, and the form each such obligation takes stands here. Source carries almost no comments: a comment is prose an agent writes and reads on every turn, nothing checks it, and it drifts from the code beneath it, while the ledger holds the same rationale with a record of who wrote it and when.
-
-    This topic assumes the repository holds a Histra store, because every why below is written there. Where a repository proves to hold none, say so to me rather than writing the why into a comment.
-
-    - **Source carries two kinds of comment and no other.** They are a lint suppression's reason, written as the suppression bullet below says, and what the language's rules file admits. The list is closed: what the code does, who calls it, where it is used, what it replaced, a module header, a test file's opening statement, a doc comment the language's rules file does not admit, and a why of any kind are never written in source.
-    - **The why lives in the ledger, reached through the commit.** The rationale behind a change is a row in the repository's ledger — a decision the commit carries out, or a statement beside one — and it holds every why: why a line that looks wrong or redundant is correct, why the code handles a case the way it does, and, for a spy assertion Testing admits, the extraction that was tried and why the effect is unwitnessable. The commit names those rows in the trailers the Git topic says it carries, and `histra commits` reads the rows behind a commit, or behind the commits a blamed line range resolves to, so a reader asking why a line stands as it does blames it and reads the rows.
-    - **An external constraint's citation is a reading in the ledger.** An API quirk, a spec clause, a protocol requirement, and a provider's documented error code a branch handles are each cited by a statement in the ledger recording a reading of the document: its link, what it says the contract is, and the date it was read. The commit that makes the code obey the constraint names the row the reading stands under, so blaming the lines that obey it reaches the citation as it reaches any why. When code obeying an aged reading is touched, read the document again, confirm the contract still holds (fixing the code where it does not), and write the new reading.
-    - **A lint suppression's reason is written in the suppression mechanism's own reason.** Tooling's zero-suppressions rule owes a why for each disable, and it is written in the reason the suppression mechanism takes, in the form the language's rules file names: why the suppression is needed at that site, for a rule the repository's own linter runs. Where a mechanism takes no reason, the reason is one comment on the suppression's own line.
-    - **An invariant lives in a name, a type, an assertion, or a test.** What a reader must preserve is spent on a mechanism that fails when it goes false: a named constant or intermediate, a type that makes the illegal state unrepresentable, an assertion, or a test case. The disjointness of a repeated alternation's alternatives in a pattern, which keeps the pattern's matching linear, is a test that runs each alternative's matches against the others. The copy State and scope's never-modify-inputs rule takes is a binding whose name says it is a copy, beside a test asserting the input is unchanged after the call. An invariant none of the four can hold is a statement in the ledger, as a why is.
-    - **A non-obvious case is a test named for the case.** The case code handles is stated by a test whose name says the case and its outcome, and why the code handles it so is the ledger's.
-    - **A test file opens with no prose statement.** Its tests' names state each behavior and its setup shows its method; a method unusual enough to need saying is a statement in the ledger.
-    - **An admitted doc comment states the contract, never the usage.** Where the language's rules file admits a doc comment, it says what the caller must guarantee and what it gets back, and it names no caller.
-    - **What source carries is prose in the present tense and positive form.** A suppression's reason and the doc comment the language's rules file admits, such as Rust's `# Errors` and `# Panics` sections, are full sentences, capitalized and punctuated, saying what the code does and the case that motivates it, never the counterfactual and never the history: an opening of "Without…", "Previously…", "This used to…", "Instead of…", or "We changed…" is the rewrite signal.
-    - **Comments are evidence, not authority.** A comment already in the source is a lead, not a fact — verify it at the source before relying on it, most of all when it describes code elsewhere.
-  '';
-
-  personalRules."rust/comments" = ''
-    ---
-    paths:
-      - "**/*.rs"
-    ---
-
-    # Rust: comments
-
-    - **A doc comment holds only `# Errors` and `# Panics` sections.** Clippy's pedantic `missing_errors_doc` and `missing_panics_doc` require them on a public function returning a `Result` or able to panic: `# Errors` says when each error the function returns arises, and `# Panics` says when it panics. A doc comment holds no summary line, no prose contract, and no example, and an item owing neither section carries no doc comment.
-    - **A lint suppression's reason is written `#[expect(lint, reason = "…")]`.** The `reason` says why the lint is suppressed at that site, and `expect` makes the compiler report the attribute through `unfulfilled_lint_expectations` once the lint stops firing, so a stale suppression fails a build that denies warnings.
-    - **Module and test-file `//!` headers go.** A module's design posture and a test file's method are the ledger's, as the Comments topic says, and an inner doc comment holds neither.
-  '';
+  personalRules."rust/comments" = builtins.readFile ./claude/personal/rules/rust/comments.md;
 in
 {
   imports = [ pluginTools ];
