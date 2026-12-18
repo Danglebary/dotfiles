@@ -1,12 +1,7 @@
-import { assertCondition } from './assert'
+import { assertCondition, unreachable } from './assert'
+import type { OptionItem } from './command-options'
+import { OptionEndKind, OptionItemKind, OptionValueKind, optionReading, optionTable } from './command-options'
 
-const LONG_OPTION_PREFIX = '--'
-const OPTION_PREFIX = '-'
-const OPTION_END = '--'
-const VALUE_SEPARATOR = '='
-const LONG_OPTION_ABBREVIATION_LENGTH_MIN = 3
-const SED_EXPRESSION_OPTION = '--expression'
-const SED_FILE_OPTION = '--file'
 const SED_SEPARATORS = ' \t\n;{}!'
 const SED_ADDRESS_NUMBER_PATTERN = /[0-9$~+]/
 const SED_BLANKS = ' \t'
@@ -30,14 +25,45 @@ const AWK_PIPE = '|'
 const AWK_DIRECTIVE = '@'
 const AWK_STRING_DELIMITER = '"'
 const AWK_REGEX_DELIMITER = '/'
-const AWK_FILE_OPTION = '-f'
-const AWK_LONG_FILE_OPTION = '--file'
 const AWK_IDENTIFIER_START_PATTERN = /[A-Za-z_]/
 const AWK_IDENTIFIER_PATTERN = /[A-Za-z0-9_]/
 const AWK_BLANK_PATTERN = /\s/
 const awkRegexPrecedingTokens: readonly string[] = ['', '(', ',', '{', '}', ';', '~', '!', '&', '|', '=', '?', ':', '\n']
-const sedFlagLetters: readonly string[] = ['n', 's', 'E', 'r', 'u', 'z', 'b']
-const awkValuedOptions: readonly string[] = ['-F', '-v']
+const sedScriptOptions: readonly string[] = ['-e', '--expression']
+const sedFileOptions: readonly string[] = ['-f', '--file']
+const sedTable = optionTable({
+  flags: [
+    '-n',
+    '--quiet',
+    '--silent',
+    '--debug',
+    '--follow-symlinks',
+    '--posix',
+    '-E',
+    '-r',
+    '--regexp-extended',
+    '-s',
+    '--separate',
+    '--sandbox',
+    '-u',
+    '--unbuffered',
+    '-z',
+    '--null-data',
+    '-b',
+    '--help',
+    '--version',
+  ],
+  required: [...sedScriptOptions, ...sedFileOptions, '-l', '--line-length'],
+  optional: ['-i', '--in-place'],
+  isInterleaved: true,
+})
+const awkFileOptions: readonly string[] = ['-f', '--file']
+const awkTable = optionTable({
+  flags: [],
+  required: [...awkFileOptions, '-F', '-v'],
+  optional: [],
+  isInterleaved: false,
+})
 
 export const FilterReadingKind = {
   executing: 'executing',
@@ -52,117 +78,108 @@ export type FilterReading =
   | { readonly kind: typeof FilterReadingKind.executing; readonly programIndexes: readonly number[] }
   | { readonly kind: typeof FilterReadingKind.inert }
 
-/**
- * Reads `sed` run on these operands: it may execute a command through the `e` command or the `e` flag of `s`,
- * a script read from a file, or an option or script this reader does not know.
- */
+type SedScript = { readonly index: number; readonly text: string }
+
 export function sedReading(operands: readonly string[]): FilterReading {
   const everyIndex = Array.from(operands.keys())
-  const scriptIndexes: number[] = []
+  const reading = optionReading({ words: operands, table: sedTable })
+  switch (reading.end.kind) {
+    case OptionEndKind.complete:
+      break
+    case OptionEndKind.unknown:
+    case OptionEndKind.valueMissing:
+      return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
+    default:
+      reading.end satisfies never
+      return unreachable(reading.end)
+  }
+  const scripts: SedScript[] = []
   const plainIndexes: number[] = []
-  let isScriptOptionSeen = false
-  let isOptionEnded = false
-  let index = 0
-  while (index < operands.length) {
-    const operand = operands[index]
-    assertCondition(operand !== undefined, 'an operand stands at every index below the length')
-    const operandIndex = index
-    index += 1
-    if (isOptionEnded || !isOptionWord(operand)) {
-      plainIndexes.push(operandIndex)
-      continue
-    }
-    if (operand === OPTION_END) {
-      isOptionEnded = true
-      continue
-    }
-    const option = sedOptionReading(operand)
-    switch (option.kind) {
-      case SedOptionKind.unknown:
-        return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
-      case SedOptionKind.file:
-        return { kind: FilterReadingKind.executing, programIndexes: scriptIndexes }
-      case SedOptionKind.flags:
+  let isScriptFileRead = false
+  for (const item of reading.items) {
+    switch (item.kind) {
+      case OptionItemKind.operand:
+        plainIndexes.push(item.wordIndex)
         break
-      case SedOptionKind.valued:
-        if (!option.isAttached) {
-          index += 1
+      case OptionItemKind.option:
+        if (sedFileOptions.includes(item.name)) {
+          assertCondition(item.value.kind !== OptionValueKind.absent, `a sed file option carries its file: ${item.name}`)
+          isScriptFileRead = true
         }
-        break
-      case SedOptionKind.script:
-        isScriptOptionSeen = true
-        if (option.isAttached) {
-          scriptIndexes.push(operandIndex)
-          break
+        if (sedScriptOptions.includes(item.name)) {
+          scripts.push(sedOptionScript(item))
         }
-        if (index >= operands.length) {
-          return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
-        }
-        scriptIndexes.push(index)
-        index += 1
         break
       default:
-        option satisfies never
-        return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
+        item satisfies never
+        return unreachable(item)
     }
   }
-  if (!isScriptOptionSeen) {
+  if (isScriptFileRead) {
+    return executingReading(scripts)
+  }
+  if (scripts.length === 0) {
     const plainIndex = plainIndexes[0]
     if (plainIndex === undefined) {
       return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
     }
-    scriptIndexes.push(plainIndex)
+    const text = operands[plainIndex]
+    assertCondition(text !== undefined, 'a plain index names an operand')
+    scripts.push({ index: plainIndex, text })
   }
-  for (const scriptIndex of scriptIndexes) {
-    const script = operands[scriptIndex]
-    assertCondition(script !== undefined, 'a script index names an operand')
-    if (isSedScriptExecuting(script)) {
-      return { kind: FilterReadingKind.executing, programIndexes: scriptIndexes }
+  for (const script of scripts) {
+    if (isSedScriptExecuting(script.text)) {
+      return executingReading(scripts)
     }
   }
   return { kind: FilterReadingKind.inert }
 }
 
-/**
- * Reads `awk` run on these operands: it may execute a command where its program or an assignment names
- * `system`, a pipe, or a gawk directive, or where an option other than a field separator or an assignment
- * stands.
- */
 export function awkReading(operands: readonly string[]): FilterReading {
   const everyIndex = Array.from(operands.keys())
-  const programIndexes: number[] = []
-  let isProgramSeen = false
-  let index = 0
-  while (index < operands.length) {
-    const operand = operands[index]
-    assertCondition(operand !== undefined, 'an operand stands at every index below the length')
-    const operandIndex = index
-    index += 1
-    if (isProgramSeen) {
-      continue
-    }
-    if (!isOptionWord(operand)) {
-      programIndexes.push(operandIndex)
-      isProgramSeen = true
-      continue
-    }
-    const name = operand.slice(0, OPTION_PREFIX.length + 1)
-    if (name === AWK_FILE_OPTION) {
-      return { kind: FilterReadingKind.executing, programIndexes }
-    }
-    if (operand.startsWith(AWK_LONG_FILE_OPTION)) {
-      return { kind: FilterReadingKind.executing, programIndexes }
-    }
-    if (!awkValuedOptions.includes(name)) {
+  const reading = optionReading({ words: operands, table: awkTable })
+  switch (reading.end.kind) {
+    case OptionEndKind.complete:
+      break
+    case OptionEndKind.unknown:
+    case OptionEndKind.valueMissing:
       return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
+    default:
+      reading.end satisfies never
+      return unreachable(reading.end)
+  }
+  const programIndexes: number[] = []
+  let isProgramFileRead = false
+  let isOperandSeen = false
+  for (const item of reading.items) {
+    switch (item.kind) {
+      case OptionItemKind.operand:
+        if (!isOperandSeen) {
+          if (!isProgramFileRead) {
+            programIndexes.push(item.wordIndex)
+          }
+        }
+        isOperandSeen = true
+        break
+      case OptionItemKind.option:
+        assertCondition(!isOperandSeen, 'awk reads no option past its first operand')
+        if (awkFileOptions.includes(item.name)) {
+          assertCondition(item.value.kind !== OptionValueKind.absent, `an awk file option carries its file: ${item.name}`)
+          isProgramFileRead = true
+          break
+        }
+        programIndexes.push(item.wordIndex)
+        if (item.value.kind === OptionValueKind.separate) {
+          programIndexes.push(item.value.wordIndex)
+        }
+        break
+      default:
+        item satisfies never
+        return unreachable(item)
     }
-    programIndexes.push(operandIndex)
-    if (operand === name) {
-      if (index < operands.length) {
-        programIndexes.push(index)
-      }
-      index += 1
-    }
+  }
+  if (isProgramFileRead) {
+    return { kind: FilterReadingKind.executing, programIndexes }
   }
   for (const programIndex of programIndexes) {
     const text = operands[programIndex]
@@ -172,6 +189,33 @@ export function awkReading(operands: readonly string[]): FilterReading {
     }
   }
   return { kind: FilterReadingKind.inert }
+}
+
+function sedOptionScript(option: Extract<OptionItem, { readonly kind: typeof OptionItemKind.option }>) {
+  const value = option.value
+  assertCondition(value.kind !== OptionValueKind.absent, `a sed script option carries its script: ${option.name}`)
+  switch (value.kind) {
+    case OptionValueKind.attached: {
+      const script: SedScript = { index: option.wordIndex, text: value.text }
+      return script
+    }
+    case OptionValueKind.separate: {
+      const script: SedScript = { index: value.wordIndex, text: value.text }
+      return script
+    }
+    default:
+      value satisfies never
+      return unreachable(value)
+  }
+}
+
+function executingReading(scripts: readonly SedScript[]) {
+  const programIndexes: number[] = []
+  for (const script of scripts) {
+    programIndexes.push(script.index)
+  }
+  const reading: FilterReading = { kind: FilterReadingKind.executing, programIndexes }
+  return reading
 }
 
 function isAwkProgramExecuting(program: string) {
@@ -238,69 +282,6 @@ function identifierEnd(options: { readonly program: string; readonly index: numb
     index += 1
   }
   return index
-}
-
-function isOptionWord(text: string) {
-  if (!text.startsWith(OPTION_PREFIX)) {
-    return false
-  }
-  return text.length > OPTION_PREFIX.length
-}
-
-function isAbbreviation(options: { readonly name: string; readonly option: string }) {
-  if (options.name.length < LONG_OPTION_ABBREVIATION_LENGTH_MIN) {
-    return false
-  }
-  return options.option.startsWith(options.name)
-}
-
-const SedOptionKind = {
-  flags: 'flags',
-  script: 'script',
-  valued: 'valued',
-  file: 'file',
-  unknown: 'unknown',
-} as const
-
-type SedOption =
-  | { readonly kind: typeof SedOptionKind.flags }
-  | { readonly kind: typeof SedOptionKind.script; readonly isAttached: boolean }
-  | { readonly kind: typeof SedOptionKind.valued; readonly isAttached: boolean }
-  | { readonly kind: typeof SedOptionKind.file }
-  | { readonly kind: typeof SedOptionKind.unknown }
-
-function sedOptionReading(operand: string): SedOption {
-  if (operand.startsWith(LONG_OPTION_PREFIX)) {
-    const separatorIndex = operand.indexOf(VALUE_SEPARATOR)
-    const name = separatorIndex < 0 ? operand : operand.slice(0, separatorIndex)
-    if (isAbbreviation({ name, option: SED_FILE_OPTION })) {
-      return { kind: SedOptionKind.file }
-    }
-    if (isAbbreviation({ name, option: SED_EXPRESSION_OPTION })) {
-      return { kind: SedOptionKind.script, isAttached: separatorIndex >= 0 }
-    }
-    return { kind: SedOptionKind.flags }
-  }
-  const letters = Array.from(operand.slice(OPTION_PREFIX.length))
-  for (const [letterIndex, letter] of letters.entries()) {
-    const isAttached = letterIndex < letters.length - 1
-    if (letter === 'e') {
-      return { kind: SedOptionKind.script, isAttached }
-    }
-    if (letter === 'l') {
-      return { kind: SedOptionKind.valued, isAttached }
-    }
-    if (letter === 'i') {
-      return { kind: SedOptionKind.flags }
-    }
-    if (letter === 'f') {
-      return { kind: SedOptionKind.file }
-    }
-    if (!sedFlagLetters.includes(letter)) {
-      return { kind: SedOptionKind.unknown }
-    }
-  }
-  return { kind: SedOptionKind.flags }
 }
 
 function isSedScriptExecuting(script: string) {

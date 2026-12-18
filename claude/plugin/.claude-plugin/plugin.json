@@ -1,6 +1,6 @@
 {
   "name": "dotfiles",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Mods that bring what Claude Code tells the model in line with the guide composed from claude/base: the auto-mode reminder's bash-first steer is replaced with the instruments the guide names, the Bash tool's commit-or-push sentence with the guide's Git topic, a Bash git push that would force-update or delete main or master is refused, so is a tool call outside the user's own connectors whose input holds the user's email address, and so is a Bash or Monitor command running pgrep, pkill, or pidwait without -A on a machine whose pgrep offers it.",
   "author": { "name": "Danglebary" },
   "repository": "https://github.com/Danglebary/dotfiles"

@@ -21,6 +21,16 @@ const SED_ROWS: readonly { name: string; operands: readonly string[]; reading: F
   { name: 'the e command alone', operands: ['e'], reading: executing([0]) },
   { name: 'the e command under -e', operands: ['-n', '-e', 'p', '-e', 'e'], reading: executing([2, 4]) },
   { name: 'a script read from a file', operands: ['-f', 'script.sed', 'notes.md'], reading: executing([]) },
+  {
+    name: 'the e command under -e after a script file',
+    operands: ['-f', '/dev/null', '-e', '1e git push --force origin main', 'x'],
+    reading: executing([3]),
+  },
+  {
+    name: 'scripts under -e on both sides of a script file',
+    operands: ['-e', 's/a/b/', '-f', '/dev/null', '-e', '1e git push --force origin main', 'x'],
+    reading: executing([1, 5]),
+  },
   { name: 'a long option other than a script or a file', operands: ['--posix', 'p'], reading: INERT },
   { name: 'a short option the reader does not know', operands: ['-Q', 'p'], reading: executing([0, 1]) },
   { name: 'a script with an unclosed substitution', operands: ['s/a/b'], reading: executing([0]) },
@@ -39,6 +49,11 @@ const AWK_ROWS: readonly { name: string; operands: readonly string[]; reading: F
   { name: 'a command read through getline', operands: ['BEGIN { "date" | getline d }'], reading: executing([0]) },
   { name: 'a gawk include directive', operands: ['@include "x.awk"'], reading: executing([0]) },
   { name: 'a program read from a file', operands: ['-f', 'run.awk', 'calls.tsv'], reading: executing([]) },
+  {
+    name: 'an option the reader does not know after a program file',
+    operands: ['-f', '/dev/null', '-e', 'BEGIN{system("git push --force origin main")}'],
+    reading: executing([0, 1, 2, 3]),
+  },
   { name: 'an option the reader does not know', operands: ['-E', 'run.awk'], reading: executing([0, 1]) },
   { name: 'an unclosed string', operands: ['{ print "a }'], reading: executing([0]) },
 ]

@@ -107,6 +107,11 @@ const CLEAR_ROWS: readonly { name: string; command: string }[] = [
   { name: 'a file search beside a push', command: "find crates -name '*.rs' | head && git push origin feature" },
   { name: 'a shell command naming no push beside a push', command: "bash -c 'cargo fmt && cargo test' && git push origin feature" },
   { name: 'a shell script file beside a push', command: 'bash scripts/check.sh && git push origin feature' },
+  { name: 'a shell script file named for push', command: 'bash scripts/push-image.sh' },
+  { name: 'a python module run with options of its own naming push', command: 'python3 -m pytest -k push' },
+  { name: 'a shell script file run with a shell flag', command: 'bash -x deploy.sh' },
+  { name: 'shell script files matched by a glob beside a push', command: 'bash scripts/*.sh && git push origin feature' },
+  { name: 'a git identity written under --global beside a push', command: 'git config --global user.email a@b && git push origin feature' },
   { name: 'a quoted directory for git -C beside a push', command: 'git -C "$dir" status && git push origin feature' },
   { name: 'a push run in a quoted directory', command: 'git -C "$repo" push origin feature' },
   { name: 'a parameter expansion holding a bar beside a push', command: 'path=${spec%%|*}; git push origin feature' },
@@ -120,6 +125,17 @@ const CLEAR_ROWS: readonly { name: string; command: string }[] = [
   { name: 'an awk program naming push beside a regex alternation', command: "awk '/^(push|pull)$/ && seen_push { exit }' calls.tsv" },
   { name: 'an awk program file read beside a push', command: 'awk -f "$S/classify.awk" calls.tsv && git push origin feature' },
   { name: 'a quoted command word the shell expands with no push or git', command: '"$bin" --version' },
+  { name: 'a make target named push', command: 'make push' },
+  { name: 'a docker image push', command: 'docker push image' },
+  { name: 'a pull request body naming a forcing push', command: "gh pr create --title t --body 'run git push --force origin main'" },
+  {
+    name: 'a shell naming no push run in a container beside a push',
+    command: "docker exec box sh -c 'cargo test' && git push origin feature",
+  },
+  {
+    name: 'push output piped to a program handed the current directory',
+    command: 'git push origin feature 2>&1 | rsync --files-from=- . backup:/srv',
+  },
 ]
 
 const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[] = [
@@ -317,6 +333,11 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     reason: evaluatedReason('deno'),
   },
   {
+    name: 'a push run by node --eval after an option the guard does not know',
+    command: "node --frobnicate --eval 'require(\"child_process\").execSync(\"git push -f origin main\")'",
+    reason: evaluatedReason('node'),
+  },
+  {
     name: 'a push run by bun --eval',
     command: "bun --eval 'Bun.spawn([\"git\", \"push\", \"-f\", \"origin\", \"main\"])'",
     reason: evaluatedReason('bun'),
@@ -328,6 +349,31 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
   { name: 'a push run by the sed e command', command: "sed '1e git push -f origin main' notes.md", reason: evaluatedReason('sed') },
   { name: 'a push fed to the sed e command', command: "echo 'git push -f origin main' | sed e", reason: evaluatedReason('sed') },
   { name: 'a push run by a sed script file', command: 'git push origin feature | sed -f script.sed', reason: evaluatedReason('sed') },
+  {
+    name: 'a push run by the sed e command under -e after a script file',
+    command: "sed -f /dev/null -e '1e git push --force origin main' x",
+    reason: evaluatedReason('sed'),
+  },
+  {
+    name: 'a push run by the sed e command under -e between a script and a script file',
+    command: "sed -e 's/a/b/' -f /dev/null -e '1e git push --force origin main' x",
+    reason: evaluatedReason('sed'),
+  },
+  {
+    name: 'a push run by the sed e command after a valued long option',
+    command: "sed --line-length 5 '1e git push --force origin main' notes.txt",
+    reason: evaluatedReason('sed'),
+  },
+  {
+    name: 'a push run by the sed e command after an abbreviated long option',
+    command: "sed --line-len 5 '1e git push --force origin main' notes.txt",
+    reason: evaluatedReason('sed'),
+  },
+  {
+    name: 'a push run by the sed e command after a long option sed does not offer',
+    command: "sed --frobnicate 5 '1e git push --force origin main' notes.txt",
+    reason: evaluatedReason('sed'),
+  },
   { name: 'a push run by awk system', command: "awk 'BEGIN { system(\"git push -f origin main\") }'", reason: evaluatedReason('awk') },
   { name: 'a push piped by awk into sh', command: "echo 'git push -f origin main' | awk '{ print | \"sh\" }'", reason: evaluatedReason('awk') },
   {
@@ -339,6 +385,11 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     name: 'a push fed to an awk program file',
     command: "echo 'git push -f origin main' | awk -f run.awk",
     reason: evaluatedReason('awk'),
+  },
+  {
+    name: 'a push run by gawk -e after a program file',
+    command: "gawk -f /dev/null -e 'BEGIN{system(\"git push --force origin main\")}'",
+    reason: evaluatedReason('gawk'),
   },
   { name: 'a push run by rebase -x', command: "git rebase -x 'git push -f origin main' HEAD~3", reason: evaluatedReason('git rebase') },
   {
@@ -440,6 +491,139 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     name: 'a push behind env splitting a string',
     command: "env -S 'git push -f origin main'",
     reason: '`env -S` is an option this guard does not read',
+  },
+  { name: 'a push run by su -c', command: "su -c 'git push -f origin main'", reason: evaluatedReason('su') },
+  { name: 'a push run by su -c after a user', command: "su - root -c 'git push -f origin main'", reason: evaluatedReason('su') },
+  { name: 'a push run by flock -c', command: "flock /tmp/l -c 'git push -f origin main'", reason: evaluatedReason('flock') },
+  { name: 'a push run by script -c', command: "script -c 'git push -f origin main' /dev/null", reason: evaluatedReason('script') },
+  { name: 'a push run by nix-shell --run', command: "nix-shell --run 'git push -f origin main'", reason: evaluatedReason('nix-shell') },
+  {
+    name: 'a push run by nix-shell --command after packages',
+    command: "nix-shell -p git --command 'git push -f origin main'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  { name: 'a push run by a new tmux session', command: "tmux new 'git push -f origin main'", reason: evaluatedReason('tmux') },
+  { name: 'a push in bash -c behind setsid', command: "setsid bash -c 'git push -f origin main'", reason: evaluatedReason('bash') },
+  { name: 'a push in sh -c behind chroot', command: "chroot / sh -c 'git push -f origin main'", reason: evaluatedReason('sh') },
+  {
+    name: 'a push in a shell path behind a chroot path',
+    command: "/usr/sbin/chroot /mnt /bin/sh -c 'git push -f origin main'",
+    reason: evaluatedReason('sh'),
+  },
+  { name: 'a push in sh -c run by docker exec', command: "docker exec box sh -c 'git push -f origin main'", reason: evaluatedReason('sh') },
+  { name: 'a push in bash -c behind time', command: "time bash -c 'git push -f origin main'", reason: evaluatedReason('bash') },
+  {
+    name: 'a push in a quoted shell path behind setsid',
+    command: "setsid \"$HOME/bin/sh\" -c 'git push -f origin main'",
+    reason: evaluatedReason('sh'),
+  },
+  { name: 'a push in su -c behind setsid', command: "setsid su -c 'git push -f origin main'", reason: evaluatedReason('su') },
+  {
+    name: 'a push fed to a shell run by docker exec',
+    command: "echo 'git push -f origin main' | docker exec -i box sh",
+    reason: fedReason('sh'),
+  },
+  { name: 'a push run by fish --command', command: "fish --command 'git push -f origin main'", reason: evaluatedReason('fish') },
+  { name: 'a push run by fish -C', command: "fish -C 'git push -f origin main'", reason: evaluatedReason('fish') },
+  { name: 'a push in bash -c after --rcfile', command: "bash --rcfile x -c 'git push -f origin main'", reason: evaluatedReason('bash') },
+  { name: 'a push in bash -c after +o', command: "bash +o posix -c 'git push -f origin main'", reason: evaluatedReason('bash') },
+  {
+    name: 'a push refspec written through an abbreviated git config option',
+    command: 'git config --unset-a remote.origin.push',
+    reason: '`git config --unset-a` is an option this guard does not read',
+  },
+  { name: 'a push in bash -c after -o takes c', command: "bash -oc errexit 'git push -f origin main'", reason: evaluatedReason('bash') },
+  { name: 'a push run by perl -e after -CI', command: "perl -CI -e 'system \"git push -f origin main\"'", reason: evaluatedReason('perl') },
+  {
+    name: 'a push run by python3 -c after -m pdb',
+    command: "python3 -m pdb -c 'import os; os.system(\"git push -f origin main\")' x.py",
+    reason: evaluatedReason('python3'),
+  },
+  {
+    name: 'a push run by node -pe',
+    command: "node -pe 'require(\"child_process\").execSync(\"git push -f origin main\")'",
+    reason: evaluatedReason('node'),
+  },
+  {
+    name: 'a push run by nix-shell --run after -E',
+    command: "nix-shell -E --run 'git push -f origin main' 'with import <nixpkgs> {}; mkShell {}'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  {
+    name: 'a push run by a nix-shell -E expression',
+    command: "nix-shell -E 'with import <nixpkgs> {}; mkShell { shellHook = \"git push -f origin main\"; }'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  {
+    name: 'a push run by a shellHook spliced into a nix-shell -p package',
+    command: "nix-shell -p 'hello ) ]; shellHook = \"git push -f origin main\"; extra = [ ( hello'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  { name: 'a push run by an abbreviated fish --command', command: "fish --comm 'git push -f origin main'", reason: evaluatedReason('fish') },
+  {
+    name: 'a push run by perl -M text',
+    command: "perl '-Mstrict;system q(git push -f origin main)' x.pl",
+    reason: evaluatedReason('perl'),
+  },
+  { name: 'a push run by sh +c', command: "sh +c 'git push -f origin main'", reason: evaluatedReason('sh') },
+  {
+    name: 'a push run by python3 -mtimeit',
+    command: "python3 -mtimeit 'import os; os.system(\"git push -f origin main\")'",
+    reason: evaluatedReason('python3'),
+  },
+  { name: 'a push in bash under an expanded option letter', command: "x=c; bash -$x 'git push -f origin main'", reason: expandedReason('-$x') },
+  { name: 'a push in bash under a globbed option word', command: "bash -? 'git push -f origin main'", reason: expandedReason('-?') },
+  {
+    name: 'a push in bash under a brace word expanding to an option',
+    command: "bash {-c,'git push -f origin main'}",
+    reason: expandedReason('{-c,git push -f origin main}'),
+  },
+  {
+    name: 'a push run by an expanded python module name',
+    command: "x=timeit; python3 -m $x 'import os; os.system(\"git push -f origin main\")'",
+    reason: expandedReason('$x'),
+  },
+  {
+    name: 'a push run by node under an expanded long option',
+    command: "x=e; node --$x 'require(\"child_process\").execSync(\"git push -f origin main\")'",
+    reason: expandedReason('--$x'),
+  },
+  {
+    name: 'a push run by python3 under an expanded option letter',
+    command: "x=c; python3 -$x 'import os; os.system(\"git push -f origin main\")'",
+    reason: expandedReason('-$x'),
+  },
+  {
+    name: 'a push run by perl -d:Mod text holding no other code letter',
+    command: "perl '-d:PPPort;`git push -f origin trunk`' /dev/null",
+    reason: evaluatedReason('perl'),
+  },
+  {
+    name: 'a push spliced into the perl -n loop by -F holding no other code letter',
+    command: "perl '-F/x/);`git push -f origin trunk`;(/x/' /dev/null input.txt",
+    reason: evaluatedReason('perl'),
+  },
+  {
+    name: 'a push run by a pdb --command under python3 -m pdb',
+    command: "python3 -m pdb --command '!import os; os.system(\"git push -f origin main\")' x.py",
+    reason: evaluatedReason('python3'),
+  },
+  {
+    name: 'a push run by python3 -m timeit as two words',
+    command: "python3 -m timeit 'import os; os.system(\"git push -f origin main\")'",
+    reason: evaluatedReason('python3'),
+  },
+  { name: 'a push run by perl -E', command: "perl -E 'system \"git push -f origin main\"'", reason: evaluatedReason('perl') },
+  { name: 'a push run by fish --init-command', command: "fish --init-command 'git push -f origin main'", reason: evaluatedReason('fish') },
+  {
+    name: 'a push run by a shellHook spliced into a nix-shell --packages package',
+    command: "nix-shell --packages 'hello ) ]; shellHook = \"git push -f origin main\"; extra = [ ( hello'",
+    reason: evaluatedReason('nix-shell'),
+  },
+  {
+    name: 'a push run by a nix-shell --expr expression',
+    command: "nix-shell --expr 'with import <nixpkgs> {}; mkShell { shellHook = \"git push -f origin main\"; }'",
+    reason: evaluatedReason('nix-shell'),
   },
 ]
 
