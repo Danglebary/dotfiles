@@ -348,6 +348,16 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
   { name: 'a push fed to the sed e command', command: "echo 'git push -f origin main' | sed e", reason: evaluatedReason('sed') },
   { name: 'a push run by a sed script file', command: 'git push origin feature | sed -f script.sed', reason: evaluatedReason('sed') },
   {
+    name: 'a push run by the sed e command under -e after a script file',
+    command: "sed -f /dev/null -e '1e git push --force origin main' x",
+    reason: evaluatedReason('sed'),
+  },
+  {
+    name: 'a push run by the sed e command under -e between a script and a script file',
+    command: "sed -e 's/a/b/' -f /dev/null -e '1e git push --force origin main' x",
+    reason: evaluatedReason('sed'),
+  },
+  {
     name: 'a push run by the sed e command after a valued long option',
     command: "sed --line-length 5 '1e git push --force origin main' notes.txt",
     reason: evaluatedReason('sed'),
@@ -373,6 +383,11 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     name: 'a push fed to an awk program file',
     command: "echo 'git push -f origin main' | awk -f run.awk",
     reason: evaluatedReason('awk'),
+  },
+  {
+    name: 'a push run by gawk -e after a program file',
+    command: "gawk -f /dev/null -e 'BEGIN{system(\"git push --force origin main\")}'",
+    reason: evaluatedReason('gawk'),
   },
   { name: 'a push run by rebase -x', command: "git rebase -x 'git push -f origin main' HEAD~3", reason: evaluatedReason('git rebase') },
   {

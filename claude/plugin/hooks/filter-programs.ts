@@ -87,8 +87,19 @@ type SedScript = { readonly index: number; readonly text: string }
 export function sedReading(operands: readonly string[]): FilterReading {
   const everyIndex = Array.from(operands.keys())
   const reading = optionReading({ words: operands, table: sedTable })
+  switch (reading.end.kind) {
+    case OptionEndKind.complete:
+      break
+    case OptionEndKind.unknown:
+    case OptionEndKind.valueMissing:
+      return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
+    default:
+      reading.end satisfies never
+      return unreachable(reading.end)
+  }
   const scripts: SedScript[] = []
   const plainIndexes: number[] = []
+  let isScriptFileRead = false
   for (const item of reading.items) {
     switch (item.kind) {
       case OptionItemKind.operand:
@@ -96,7 +107,8 @@ export function sedReading(operands: readonly string[]): FilterReading {
         break
       case OptionItemKind.option:
         if (sedFileOptions.includes(item.name)) {
-          return executingReading(scripts)
+          assertCondition(item.value.kind !== OptionValueKind.absent, `a sed file option carries its file: ${item.name}`)
+          isScriptFileRead = true
         }
         if (sedScriptOptions.includes(item.name)) {
           scripts.push(sedOptionScript(item))
@@ -107,15 +119,8 @@ export function sedReading(operands: readonly string[]): FilterReading {
         return unreachable(item)
     }
   }
-  switch (reading.end.kind) {
-    case OptionEndKind.complete:
-      break
-    case OptionEndKind.unknown:
-    case OptionEndKind.valueMissing:
-      return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
-    default:
-      reading.end satisfies never
-      return unreachable(reading.end)
+  if (isScriptFileRead) {
+    return executingReading(scripts)
   }
   if (scripts.length === 0) {
     const plainIndex = plainIndexes[0]
@@ -137,20 +142,35 @@ export function sedReading(operands: readonly string[]): FilterReading {
 export function awkReading(operands: readonly string[]): FilterReading {
   const everyIndex = Array.from(operands.keys())
   const reading = optionReading({ words: operands, table: awkTable })
+  switch (reading.end.kind) {
+    case OptionEndKind.complete:
+      break
+    case OptionEndKind.unknown:
+    case OptionEndKind.valueMissing:
+      return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
+    default:
+      reading.end satisfies never
+      return unreachable(reading.end)
+  }
   const programIndexes: number[] = []
-  let isProgramSeen = false
+  let isProgramFileRead = false
+  let isOperandSeen = false
   for (const item of reading.items) {
     switch (item.kind) {
       case OptionItemKind.operand:
-        if (!isProgramSeen) {
-          programIndexes.push(item.wordIndex)
+        if (!isOperandSeen) {
+          if (!isProgramFileRead) {
+            programIndexes.push(item.wordIndex)
+          }
         }
-        isProgramSeen = true
+        isOperandSeen = true
         break
       case OptionItemKind.option:
-        assertCondition(!isProgramSeen, 'awk reads no option past its program')
+        assertCondition(!isOperandSeen, 'awk reads no option past its first operand')
         if (awkFileOptions.includes(item.name)) {
-          return { kind: FilterReadingKind.executing, programIndexes }
+          assertCondition(item.value.kind !== OptionValueKind.absent, `an awk file option carries its file: ${item.name}`)
+          isProgramFileRead = true
+          break
         }
         programIndexes.push(item.wordIndex)
         if (item.value.kind === OptionValueKind.separate) {
@@ -162,15 +182,8 @@ export function awkReading(operands: readonly string[]): FilterReading {
         return unreachable(item)
     }
   }
-  switch (reading.end.kind) {
-    case OptionEndKind.complete:
-      break
-    case OptionEndKind.unknown:
-    case OptionEndKind.valueMissing:
-      return { kind: FilterReadingKind.executing, programIndexes: everyIndex }
-    default:
-      reading.end satisfies never
-      return unreachable(reading.end)
+  if (isProgramFileRead) {
+    return { kind: FilterReadingKind.executing, programIndexes }
   }
   for (const programIndex of programIndexes) {
     const text = operands[programIndex]
