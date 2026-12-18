@@ -43,6 +43,13 @@
       ];
       forEachSystem = nixpkgs.lib.genAttrs systems;
 
+      toolsFor =
+        system:
+        import nixpkgs {
+          inherit system;
+          config.allowUnfreePredicate = package: nixpkgs.lib.getName package == "claude-code";
+        };
+
       pluginToolModules = import ./plugin-tools.nix inputs;
 
       ownMarketplace = (builtins.fromJSON (builtins.readFile ./.claude-plugin/marketplace.json)).name;
@@ -91,11 +98,7 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          # Claude Code is unfree, and the plugin check runs it.
-          unfreePkgs = import nixpkgs {
-            inherit system;
-            config.allowUnfreePredicate = package: nixpkgs.lib.getName package == "claude-code";
-          };
+          tools = toolsFor system;
           homeConfiguration =
             module:
             home-manager.lib.homeManagerConfiguration {
@@ -442,19 +445,17 @@
           # Claude Code's own check of the marketplace and the plugin it offers,
           # with warnings failing it. Claude Code writes state under HOME, which
           # the sandbox leaves unwritable.
-          plugin =
-            unfreePkgs.runCommand "dotfiles-plugin" { nativeBuildInputs = [ unfreePkgs.claude-code ]; }
-              ''
-                export HOME=$TMPDIR
-                claude plugin validate --strict ${self}
-                claude plugin validate --strict ${self}/claude/plugin
-                touch $out
-              '';
+          plugin = tools.runCommand "dotfiles-plugin" { nativeBuildInputs = [ tools.claude-code ]; } ''
+            export HOME=$TMPDIR
+            claude plugin validate --strict ${self}
+            claude plugin validate --strict ${self}/claude/plugin
+            touch $out
+          '';
         };
     in
     {
       homeManagerModules.default = import ./home.nix {
-        inherit nixpkgs;
+        inherit toolsFor;
         inherit (self.homeManagerModules) pluginTools;
       };
       homeManagerModules.pluginTools = {

@@ -1,10 +1,6 @@
-# The development environment as a home-manager module. The packages come from
-# this flake's own nixpkgs rather than the consumer's, so every machine that
-# imports the module runs the same tool versions, and a consumer that wants one
-# package set makes this flake's nixpkgs follow its own.
 {
-  nixpkgs,
   pluginTools,
+  toolsFor,
 }:
 
 {
@@ -15,12 +11,7 @@
 }:
 
 let
-  system = pkgs.stdenv.hostPlatform.system;
-
-  tools = import nixpkgs {
-    inherit system;
-    config.allowUnfreePredicate = package: lib.getName package == "claude-code";
-  };
+  tools = toolsFor pkgs.stdenv.hostPlatform.system;
 
   claudeSource = ./claude;
 
@@ -52,34 +43,51 @@ let
   overlaySettingsFile = settingsFormat.generate "claude-overlay-settings.json" overlaySettings;
   overlaySettingsPath = ".claude/overlay/settings.json";
 
-  topicNamePattern = "[a-z0-9-]+";
-  overlayGuide = config.claudeHome.overlay.guide;
-  overlayGuideFile = topic: text: {
-    name = ".claude/overlay/guide/${topic}.md";
-    value.source = pkgs.writeText "claude-overlay-guide-${topic}.md" text;
+  nameSegmentPattern = "[a-z0-9-]+";
+  topicName = {
+    noun = "topic";
+    pattern = nameSegmentPattern;
+    description = "a plain topic name";
   };
-  overlayGuideFiles = lib.mapAttrs' overlayGuideFile overlayGuide;
-  overlayReplacements = config.claudeHome.overlay.replacements;
-  overlayReplacementFile = topic: text: {
-    name = ".claude/overlay/replacements/${topic}.md";
-    value.source = pkgs.writeText "claude-overlay-replacement-${topic}.md" text;
+  rulePath = {
+    noun = "path";
+    pattern = "${nameSegmentPattern}(/${nameSegmentPattern})*";
+    description = "a plain path beneath rules/";
   };
-  overlayReplacementFiles = lib.mapAttrs' overlayReplacementFile overlayReplacements;
-  topicNameAssertion = option: topic: {
-    assertion = builtins.match topicNamePattern topic != null;
-    message = "claudeHome.overlay.${option} names the topic ${topic}, which is not a plain topic name (${topicNamePattern}).";
-  };
+  overlayNameAssertion =
+    { option, shape }:
+    name: {
+      assertion = builtins.match shape.pattern name != null;
+      message = "claudeHome.overlay.${option} names the ${shape.noun} ${name}, which is not ${shape.description} (${shape.pattern}).";
+    };
 
-  rulePathPattern = "[a-z0-9-]+(/[a-z0-9-]+)*";
-  overlayRules = config.claudeHome.overlay.rules;
-  overlayRuleFile = path: text: {
-    name = ".claude/overlay/rules/${path}.md";
-    value.source = pkgs.writeText "claude-overlay-rule-${builtins.replaceStrings [ "/" ] [ "-" ] path}.md" text;
+  overlayFiles =
+    {
+      directory,
+      storeNamePrefix,
+      texts,
+    }:
+    lib.mapAttrs' (name: text: {
+      name = ".claude/overlay/${directory}/${name}.md";
+      value.source = pkgs.writeText "claude-overlay-${storeNamePrefix}-${builtins.replaceStrings [ "/" ] [ "-" ] name}.md" text;
+    }) texts;
+  overlayGuide = config.claudeHome.overlay.guide;
+  overlayGuideFiles = overlayFiles {
+    directory = "guide";
+    storeNamePrefix = "guide";
+    texts = overlayGuide;
   };
-  overlayRuleFiles = lib.mapAttrs' overlayRuleFile overlayRules;
-  rulePathAssertion = path: {
-    assertion = builtins.match rulePathPattern path != null;
-    message = "claudeHome.overlay.rules names the path ${path}, which is not a plain path beneath rules/ (${rulePathPattern}).";
+  overlayReplacements = config.claudeHome.overlay.replacements;
+  overlayReplacementFiles = overlayFiles {
+    directory = "replacements";
+    storeNamePrefix = "replacement";
+    texts = overlayReplacements;
+  };
+  overlayRules = config.claudeHome.overlay.rules;
+  overlayRuleFiles = overlayFiles {
+    directory = "rules";
+    storeNamePrefix = "rule";
+    texts = overlayRules;
   };
 
   # A second home.file source for one of the module's overlay paths conflicts
@@ -282,7 +290,7 @@ in
     description = ''
       Guide topics of the overlay layer, by topic name, each written to
       ~/.claude/overlay/guide/<topic>.md for compose-home to compose after the
-      base layer. A topic name matches [a-z0-9-]+. Text extending a topic the
+      base layer. A topic name matches ${topicName.pattern}. Text extending a topic the
       base layer introduces carries no top-level heading, and text introducing
       a topic opens with one; a base topic is replaced whole through
       claudeHome.overlay.replacements. Definitions of one topic from several
@@ -298,7 +306,7 @@ in
       Base topics the overlay layer replaces whole, by topic name, each written
       to ~/.claude/overlay/replacements/<topic>.md for compose-home to compose
       in place of everything the base layer wrote for that topic. A topic name
-      matches [a-z0-9-]+ and names a topic the base layer carries, and the text
+      matches ${topicName.pattern} and names a topic the base layer carries, and the text
       opens with the topic's top-level heading. compose refuses a replacement
       for a topic the base layer does not carry, and one for a topic
       claudeHome.overlay.guide also extends. Definitions of one topic from
@@ -314,7 +322,7 @@ in
       Claude Code rule files of the overlay layer, by path beneath rules/
       without the .md extension, each written to
       ~/.claude/overlay/rules/<path>.md, which compose-home copies under
-      rules/overlay/. A path is one or more segments matching [a-z0-9-]+,
+      rules/overlay/. A path is one or more segments matching ${nameSegmentPattern},
       joined by /. A rule scoped to some files opens with paths: frontmatter.
       Definitions of one path from several modules join into one file, which
       the module owns: a home.file entry on that file or on a directory above
@@ -337,55 +345,65 @@ in
     '';
   };
 
-  config = {
-    assertions =
-      map requiredPathAssertion requiredPaths
-      ++ map (topicNameAssertion "guide") (builtins.attrNames overlayGuide)
-      ++ map (topicNameAssertion "replacements") (builtins.attrNames overlayReplacements)
-      ++ map rulePathAssertion (builtins.attrNames overlayRules)
-      ++ map overlayEnclosureAssertion overlayPaths
-      ++ map overlayTextAssertion overlayPaths
-      ++ map autoModeDefaultsMarkerAssertion autoModeListNames;
+  config = lib.mkMerge [
+    {
+      assertions =
+        map requiredPathAssertion requiredPaths
+        ++ map (overlayNameAssertion {
+          option = "guide";
+          shape = topicName;
+        }) (builtins.attrNames overlayGuide)
+        ++ map (overlayNameAssertion {
+          option = "replacements";
+          shape = topicName;
+        }) (builtins.attrNames overlayReplacements)
+        ++ map (overlayNameAssertion {
+          option = "rules";
+          shape = rulePath;
+        }) (builtins.attrNames overlayRules)
+        ++ map overlayEnclosureAssertion overlayPaths
+        ++ map overlayTextAssertion overlayPaths
+        ++ map autoModeDefaultsMarkerAssertion autoModeListNames;
 
-    claudeHome.overlay.settings = lib.mkMerge [
-      (lib.mkIf config.claudeHome.personal.enable personalSettings)
-      (lib.mkIf config.claudeHome.mergeApproval.enable mergeApprovalSettings)
-      (lib.mkIf config.claudeHome.personal.enable (
-        if config.claudeHome.mergeApproval.enable then { } else defaultBranchSettings
-      ))
-    ];
-    claudeHome.overlay.guide = lib.mkMerge [
-      (lib.mkIf config.claudeHome.personal.enable personalGuide)
-      (lib.mkIf config.claudeHome.mergeApproval.enable mergeApprovalGuide)
-      (lib.mkIf config.claudeHome.personal.enable (
-        if config.claudeHome.mergeApproval.enable then { } else defaultBranchGuide
-      ))
-    ];
-    claudeHome.overlay.replacements = lib.mkIf config.claudeHome.personal.enable personalReplacements;
-    claudeHome.overlay.rules = lib.mkIf config.claudeHome.personal.enable personalRules;
-    claudeHome.mergeApproval.enable = lib.mkIf config.claudeHome.personal.enable (lib.mkDefault false);
+      home.packages = [
+        tools.claude-code
+        tools.herdr
+        tools.gh
+        tools.jq
+        tools.bats
+      ];
 
-    home.packages = [
-      tools.claude-code
-      tools.herdr
-      tools.gh
-      tools.jq
-      tools.bats
-    ];
+      home.file = lib.mkMerge [
+        (lib.listToAttrs linkedFiles)
+        { ${overlaySettingsPath}.source = overlaySettingsFile; }
+        overlayGuideFiles
+        overlayReplacementFiles
+        overlayRuleFiles
+      ];
 
-    home.file = lib.mkMerge [
-      (lib.listToAttrs linkedFiles)
-      { ${overlaySettingsPath}.source = overlaySettingsFile; }
-      overlayGuideFiles
-      overlayReplacementFiles
-      overlayRuleFiles
-    ];
+      home.activation.composeClaudeHome = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+        run bash ${claudeSource}/${composePath}
+      '';
+    }
 
-    # Composing at activation gives a machine its CLAUDE.md and settings.json
-    # before its first session, and applies a new base layer or overlay at once
-    # rather than at the next session boundary.
-    home.activation.composeClaudeHome = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-      run bash ${claudeSource}/${composePath}
-    '';
-  };
+    (lib.mkIf config.claudeHome.personal.enable {
+      claudeHome.overlay.settings = personalSettings;
+      claudeHome.overlay.guide = personalGuide;
+      claudeHome.overlay.replacements = personalReplacements;
+      claudeHome.overlay.rules = personalRules;
+      claudeHome.mergeApproval.enable = lib.mkDefault false;
+    })
+
+    (lib.mkIf config.claudeHome.mergeApproval.enable {
+      claudeHome.overlay.settings = mergeApprovalSettings;
+      claudeHome.overlay.guide = mergeApprovalGuide;
+    })
+
+    (lib.mkIf config.claudeHome.personal.enable (
+      lib.mkIf (!config.claudeHome.mergeApproval.enable) {
+        claudeHome.overlay.settings = defaultBranchSettings;
+        claudeHome.overlay.guide = defaultBranchGuide;
+      }
+    ))
+  ];
 }
