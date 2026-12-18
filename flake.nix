@@ -32,9 +32,7 @@
       self,
       nixpkgs,
       home-manager,
-      excerpt,
-      splice,
-      meter,
+      ...
     }:
     let
       systems = [
@@ -45,7 +43,7 @@
       ];
       forEachSystem = nixpkgs.lib.genAttrs systems;
 
-      pluginToolModules = import ./plugin-tools.nix { inherit excerpt splice meter; };
+      pluginToolModules = import ./plugin-tools.nix inputs;
 
       ownMarketplace = (builtins.fromJSON (builtins.readFile ./.claude-plugin/marketplace.json)).name;
 
