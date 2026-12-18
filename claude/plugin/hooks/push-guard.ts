@@ -2,7 +2,7 @@ import { assertCondition, unreachable } from './assert'
 import type { FilterReading } from './filter-programs'
 import { awkReading, FilterReadingKind, sedReading } from './filter-programs'
 import type { ShellSegment, ShellWord } from './shell-words'
-import { ShellReadingKind, shellReading } from './shell-words'
+import { programName, ShellReadingKind, shellReading } from './shell-words'
 
 const PUSH_WORD = 'push'
 const CONFIG_WORD = 'config'
@@ -22,7 +22,6 @@ const SHELL_COMMAND_FLAG = 'c'
 const QUOTING_PATTERN = /['"\\]/g
 const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/
 const WHITESPACE_PATTERN = /\s+/
-const PATH_SEPARATOR = '/'
 const OPTION_PREFIX = '-'
 const LONG_OPTION_PREFIX = '--'
 const OPTION_END = '--'
@@ -720,11 +719,6 @@ function joinedText(words: readonly ShellWord[]) {
 
 function wordText(word: ShellWord) {
   return word.text
-}
-
-function programName(text: string) {
-  const separatorIndex = text.lastIndexOf(PATH_SEPARATOR)
-  return text.slice(separatorIndex + 1)
 }
 
 function hiddenGitVerdict(options: { readonly name: string; readonly words: readonly ShellWord[] }) {

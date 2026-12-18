@@ -1,4 +1,10 @@
-import type { EngineInterface, PromptAttachmentInput, ToolCallInput, ToolDescribeInput } from 'claude-code'
+import type {
+  EngineInterface,
+  ProcessRunResult,
+  PromptAttachmentInput,
+  ToolCallInput,
+  ToolDescribeInput,
+} from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { COMMIT_LINE_REPLACEMENT, STEER_REPLACEMENT } from '../hooks/replacement'
@@ -167,3 +173,134 @@ test('a forcing push naming no refspec is refused before it runs', async ($, on)
     `dotfiles refused this command, because it forces, deletes, or prunes with no refspec, so configuration chooses the branches it rewrites. ${PUSH_RULE}`,
   )
 })
+
+const ANCESTOR_RULE =
+  'Claude Code runs each command through a shell whose arguments hold the whole command, so a `pgrep`, `pkill`, or `pidwait` without `-A` (`--ignore-ancestors`) matches that shell and the processes above it: a wait on it never ends, and a kill ends the command itself. Add `-A` to each. To wait on a background task you started, wait for its completion notice or stop it with TaskStop; to wait on a process whose PID you hold, run `timeout <seconds> tail --pid=<PID> -f /dev/null`.'
+const SELF_MATCHING_WAIT = "until ! pgrep -f 'cargo test'; do sleep 10; done"
+const ANCESTOR_DENIAL = `dotfiles refused this command, because \`pgrep\` runs without \`-A\`, so it matches the shells and processes running this command. ${ANCESTOR_RULE}`
+const MONITOR_TIMEOUT_MS = 60_000
+const PGREP_PROGRAM = 'pgrep'
+const ANCESTOR_TOAST_OPENING =
+  'dotfiles: the ancestor guard refuses process lookups without knowing pgrep offers -A, because pgrep did not run:'
+
+const pgrepOffersAncestors: ProcessRunResult = {
+  exitCode: 0,
+  stdout: ' -f, --full                use full command line to match\n -A, --ignore-ancestors    exclude our ancestors from results\n',
+  stderr: '',
+  isStdoutTruncated: false,
+  isStderrTruncated: false,
+}
+
+const pgrepLacksAncestors: ProcessRunResult = {
+  exitCode: 2,
+  stdout: '',
+  stderr: 'pgrep: illegal option -- -\nusage: pgrep [-Lfilnoqvx] [-d delim] [-F pidfile] pattern ...\n',
+  isStdoutTruncated: false,
+  isStderrTruncated: false,
+}
+
+function pgrepAnswering(result: ProcessRunResult, pgrepRuns: string[]) {
+  async function pgrepAnswer(_engine: EngineInterface, e: Readonly<{ argv: readonly string[] }>) {
+    if (e.argv[0] === PGREP_PROGRAM) {
+      pgrepRuns.push(e.argv.join(' '))
+    }
+    return { value: result }
+  }
+  return pgrepAnswer
+}
+
+function pgrepRefusing() {
+  async function pgrepRefuse() {
+    return { deny: 'pgrep is not installed' }
+  }
+  return pgrepRefuse
+}
+
+function toastRecorder(toasts: string[]) {
+  async function toastRecord(_engine: EngineInterface, e: Readonly<{ text: string }>) {
+    toasts.push(e.text)
+    return { value: undefined }
+  }
+  return toastRecord
+}
+
+test('a Bash wait whose lookup matches its own shell is refused where pgrep offers -A', async ($, on) => {
+  on('tool.call', coreRun)
+  on('process.run', pgrepAnswering(pgrepOffersAncestors, []))
+
+  const answer = await $.tool.call({ tool: 'Bash', command: SELF_MATCHING_WAIT })
+
+  expect(answer.deny).toBe(ANCESTOR_DENIAL)
+})
+
+test('a Monitor wait whose lookup matches its own shell is refused where pgrep offers -A', async ($, on) => {
+  on('tool.call', coreRun)
+  on('process.run', pgrepAnswering(pgrepOffersAncestors, []))
+
+  const answer = await $.tool.call({
+    tool: 'Monitor',
+    description: 'cargo test finishing',
+    timeout_ms: MONITOR_TIMEOUT_MS,
+    command: SELF_MATCHING_WAIT,
+  })
+
+  expect(answer.deny).toBe(ANCESTOR_DENIAL)
+})
+
+test('a Bash wait whose lookup excludes its ancestors runs', async ($, on) => {
+  on('tool.call', coreRun)
+
+  const answer = await $.tool.call({ tool: 'Bash', command: "until ! pgrep -fA 'cargo test'; do sleep 10; done" })
+
+  expect(answer.result).toBe(CORE_RESULT)
+})
+
+test('a Monitor watching a socket runs', async ($, on) => {
+  on('tool.call', coreRun)
+
+  const answer = await $.tool.call({
+    tool: 'Monitor',
+    description: 'events from a socket',
+    timeout_ms: MONITOR_TIMEOUT_MS,
+    ws: { url: 'ws://localhost:8080' },
+  })
+
+  expect(answer.result).toBe(CORE_RESULT)
+})
+
+test('a Bash wait whose lookup matches its own shell runs where pgrep offers no -A', async ($, on) => {
+  on('tool.call', coreRun)
+  on('process.run', pgrepAnswering(pgrepLacksAncestors, []))
+
+  const answer = await $.tool.call({ tool: 'Bash', command: SELF_MATCHING_WAIT })
+
+  expect(answer.result).toBe(CORE_RESULT)
+})
+
+test('pgrep failing to run raises a toast, and the wait is refused', async ($, on) => {
+  const toasts: string[] = []
+  on('tool.call', coreRun)
+  on('process.run', pgrepRefusing())
+  on('ui.toast', toastRecorder(toasts))
+
+  const answer = await $.tool.call({ tool: 'Bash', command: SELF_MATCHING_WAIT })
+
+  expect(answer.deny).toBe(ANCESTOR_DENIAL)
+  const ancestorToasts = toasts.filter(isAncestorToast)
+  expect(ancestorToasts.length).toBe(1)
+})
+
+test('pgrep answering is asked once for every judged call after it', async ($, on) => {
+  const pgrepRuns: string[] = []
+  on('tool.call', coreRun)
+  on('process.run', pgrepAnswering(pgrepOffersAncestors, pgrepRuns))
+
+  await $.tool.call({ tool: 'Bash', command: SELF_MATCHING_WAIT })
+  await $.tool.call({ tool: 'Monitor', description: 'cargo test finishing', timeout_ms: MONITOR_TIMEOUT_MS, command: SELF_MATCHING_WAIT })
+
+  expect(pgrepRuns).toEqual(['pgrep --help'])
+})
+
+function isAncestorToast(text: string) {
+  return text.startsWith(ANCESTOR_TOAST_OPENING)
+}
