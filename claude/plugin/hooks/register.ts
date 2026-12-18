@@ -1,5 +1,14 @@
-import type { EngineInterface, PromptContextBlock, Register } from 'claude-code'
+import type { EngineInterface, PromptContextBlock, Register, ToolCallInput } from 'claude-code'
 
+import {
+  AncestorGuardFailureVerdictKind,
+  AncestorOptionKind,
+  AncestorVerdictKind,
+  ancestorGuardFailureVerdict,
+  ancestorOption,
+  ancestorVerdict,
+} from './ancestor-guard'
+import type { AncestorOption } from './ancestor-guard'
 import { assertCondition, unreachable } from './assert'
 import { CommitLineKind, commitLineRewrite } from './commit-line'
 import {
@@ -19,7 +28,7 @@ import { SteerKind, steerRewrite } from './steer'
 
 const STEER_TOAST_OPENING = 'dotfiles: the auto-mode reminder reached the model unchanged, because'
 const COMMIT_LINE_TOAST_OPENING = "dotfiles: the Bash tool's commit-or-push line reached the model unchanged, because"
-const PUSH_REFUSAL_OPENING = 'dotfiles refused this command, because'
+const COMMAND_REFUSAL_OPENING = 'dotfiles refused this command, because'
 const PUSH_FAILURE_OPENING =
   'dotfiles did not run this command, because its guard on force pushes and deletions of main and master failed'
 const gitEmailArgv = ['git', 'config', '--get-all', 'user.email'] as const
@@ -32,6 +41,26 @@ const IDENTITY_RULE =
   'Send nothing that identifies the user to an outside service: remove the address, and where a service asks for contact details, such as in a User-Agent, name the project alone.'
 const PUSH_RULE =
   'A command that can push runs only where each push in it is a `git push` in literal words that names its branch wherever it forces, deletes, or prunes, run directly or through `timeout`, `nice`, `nohup`, `env`, `command`, or `nix develop --command`, no shell or interpreter in it runs text naming push, and none force-updates or deletes main or master. History pushed to main or master is fixed: correct it with a new commit on top and push that without force.'
+const ANCESTOR_FAILURE_OPENING =
+  'dotfiles did not run this command, because its guard on process lookups matching their own shells failed'
+const ANCESTOR_TOAST_OPENING = 'dotfiles: the ancestor guard refuses process lookups without knowing pgrep offers -A, because'
+const pgrepHelpArgv = ['pgrep', '--help'] as const
+const PGREP_LOOKUP_ATTEMPT_COUNT_MAX = 3
+const PGREP_TIMEOUT_MS = 5_000
+const ANCESTOR_GUARDED_TOOL_PATTERN = /^(?:Bash|Monitor)$/
+const JudgedCommandKind = {
+  judged: 'judged',
+  unjudged: 'unjudged',
+} as const
+type JudgedCommandKind = (typeof JudgedCommandKind)[keyof typeof JudgedCommandKind]
+type JudgedCommandPayloads = {
+  [JudgedCommandKind.judged]: { readonly command: string }
+  [JudgedCommandKind.unjudged]: Record<never, never>
+}
+type JudgedCommandMember<K extends JudgedCommandKind> = { readonly kind: K } & JudgedCommandPayloads[K]
+type JudgedCommand = { [K in JudgedCommandKind]: JudgedCommandMember<K> }[JudgedCommandKind]
+const ANCESTOR_RULE =
+  'Claude Code runs each command through a shell whose arguments hold the whole command, so a `pgrep`, `pkill`, or `pidwait` without `-A` (`--ignore-ancestors`) matches that shell and the processes above it: a wait on it never ends, and a kill ends the command itself. Add `-A` to each. To wait on a background task you started, wait for its completion notice or stop it with TaskStop; to wait on a process whose PID you hold, run `timeout <seconds> tail --pid=<PID> -f /dev/null`.'
 
 export const register: Register = on => {
   on('prompt.attachment', { type: 'auto_mode' }, async ($, e, next) => {
@@ -90,6 +119,62 @@ export const register: Register = on => {
         return await next(e)
       case GuardFailureVerdictKind.refused:
         return { deny: `${PUSH_FAILURE_OPENING} (${next.error.kind}) while judging it. ${PUSH_RULE}` }
+      default:
+        failure.kind satisfies never
+        return unreachable(failure.kind)
+    }
+  })
+
+  let ancestorLookup: Promise<AncestorOption> | undefined
+  let ancestorLookupAttemptCount = 0
+
+  on('tool.call', { tool: ANCESTOR_GUARDED_TOOL_PATTERN }, async ($, e, next) => {
+    const judged = judgedCommand(e)
+    if (judged.kind === JudgedCommandKind.unjudged) {
+      return await next(e)
+    }
+    const verdict = ancestorVerdict(judged.command)
+    if (verdict.kind === AncestorVerdictKind.clear) {
+      return await next(e)
+    }
+    if (ancestorLookup === undefined) {
+      ancestorLookupAttemptCount += 1
+      ancestorLookup = ancestorOptionLookedUp($)
+    }
+    const option = await ancestorLookup
+    assertCondition(ancestorLookupAttemptCount > 0, 'an answered pgrep lookup was attempted')
+    assertCondition(
+      ancestorLookupAttemptCount <= PGREP_LOOKUP_ATTEMPT_COUNT_MAX,
+      'pgrep is looked up a bounded number of times',
+    )
+    switch (option.kind) {
+      case AncestorOptionKind.offered:
+        return { deny: ancestorRefusal(verdict.reason) }
+      case AncestorOptionKind.absent:
+        return await next(e)
+      case AncestorOptionKind.unknown:
+        if (ancestorLookupAttemptCount < PGREP_LOOKUP_ATTEMPT_COUNT_MAX) {
+          ancestorLookup = undefined
+        }
+        return { deny: ancestorRefusal(verdict.reason) }
+      default:
+        option.kind satisfies never
+        return unreachable(option.kind)
+    }
+  }).catch(async (_$, e, next) => {
+    if (next.called) {
+      return await next(e)
+    }
+    const judged = judgedCommand(e)
+    if (judged.kind === JudgedCommandKind.unjudged) {
+      return await next(e)
+    }
+    const failure = ancestorGuardFailureVerdict(judged.command)
+    switch (failure.kind) {
+      case AncestorGuardFailureVerdictKind.run:
+        return await next(e)
+      case AncestorGuardFailureVerdictKind.refused:
+        return { deny: ancestorFailureRefusal(next.error.kind) }
       default:
         failure.kind satisfies never
         return unreachable(failure.kind)
@@ -243,5 +328,43 @@ function identityRefusal(source: AddressSource) {
 
 function pushRefusal(reason: string) {
   assertCondition(reason.length > 0, 'a push refusal states its reason')
-  return `${PUSH_REFUSAL_OPENING} ${reason}. ${PUSH_RULE}`
+  return `${COMMAND_REFUSAL_OPENING} ${reason}. ${PUSH_RULE}`
+}
+
+function ancestorRefusal(reason: string) {
+  assertCondition(reason.length > 0, 'an ancestor refusal states its reason')
+  return `${COMMAND_REFUSAL_OPENING} ${reason}. ${ANCESTOR_RULE}`
+}
+
+function ancestorFailureRefusal(errorKind: string) {
+  return `${ANCESTOR_FAILURE_OPENING} (${errorKind}) while judging it. ${ANCESTOR_RULE}`
+}
+
+function judgedCommand(e: Readonly<ToolCallInput>) {
+  if (e.tool === 'Bash') {
+    assertCondition(typeof e.command === 'string', 'a Bash call carries its command as a string')
+    const bash: JudgedCommand = { kind: JudgedCommandKind.judged, command: e.command }
+    return bash
+  }
+  if (e.tool === 'Monitor') {
+    if (e.command !== undefined) {
+      assertCondition(typeof e.command === 'string', 'a Monitor call carries its command as a string')
+      const monitor: JudgedCommand = { kind: JudgedCommandKind.judged, command: e.command }
+      return monitor
+    }
+  }
+  const unjudged: JudgedCommand = { kind: JudgedCommandKind.unjudged }
+  return unjudged
+}
+
+async function ancestorOptionLookedUp($: EngineInterface) {
+  let help
+  try {
+    help = await $.process.run(pgrepHelpArgv, { timeoutMs: PGREP_TIMEOUT_MS })
+  } catch (error) {
+    $.ui.toast(`${ANCESTOR_TOAST_OPENING} pgrep did not run: ${String(error)}.`)
+    const unknown: AncestorOption = { kind: AncestorOptionKind.unknown }
+    return unknown
+  }
+  return ancestorOption(help)
 }

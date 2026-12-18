@@ -14,6 +14,7 @@ const BRACE_CHARACTERS = '{}'
 const BRACE_EXPANSION_PATTERN = /\{[^{}]*(,|\.\.)[^{}]*\}/
 const ALL_POSITIONAL_PARAMETERS = '$@'
 const ARRAY_ALL_ELEMENTS = '[@]'
+const PATH_SEPARATOR = '/'
 const ansiEscapes: ReadonlyMap<string, string> = new Map([
   ['n', '\n'],
   ['t', '\t'],
@@ -71,6 +72,11 @@ export function shellReading(command: string) {
   assertCondition(outcome.end === command.length, 'the outermost reading ends at the end of the command')
   const read: ShellReading = { kind: ShellReadingKind.read, segments: outcome.segments }
   return read
+}
+
+export function programName(text: string) {
+  const separatorIndex = text.lastIndexOf(PATH_SEPARATOR)
+  return text.slice(separatorIndex + 1)
 }
 
 const LexOutcomeKind = {

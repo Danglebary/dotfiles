@@ -1,6 +1,6 @@
 # The dotfiles plugin
 
-A Claude Code plugin whose mods bring what Claude Code tells the model in line with the guide composed from `claude/base`. A mod is a TypeScript hooks module Claude Code loads into its own process: `hooks/hooks.json` names `hooks/register.ts`, whose `register(on)` hooks engine events, reads and rewrites what passes through them, and calls the engine through `$`. Four mods stand today: one rewrites the bash-first steer in Claude Code's auto-mode reminder, one rewrites the commit-or-push sentence in the Bash tool's description, one refuses a Bash `git push` that would force-update or delete `main` or `master`, and one refuses a tool call whose input holds one of the user's email addresses.
+A Claude Code plugin whose mods bring what Claude Code tells the model in line with the guide composed from `claude/base`. A mod is a TypeScript hooks module Claude Code loads into its own process: `hooks/hooks.json` names `hooks/register.ts`, whose `register(on)` hooks engine events, reads and rewrites what passes through them, and calls the engine through `$`. Five mods stand today: one rewrites the bash-first steer in Claude Code's auto-mode reminder, one rewrites the commit-or-push sentence in the Bash tool's description, one refuses a Bash `git push` that would force-update or delete `main` or `master`, one refuses a tool call whose input holds one of the user's email addresses, and one refuses a Bash or Monitor command running `pgrep`, `pkill`, or `pidwait` without `-A` on a machine whose `pgrep` offers it.
 
 ## Sources
 
@@ -12,6 +12,8 @@ The contract is the TypeScript declarations Claude Code ships for the mod API: e
 - Claude Code's `plugin-authoring` skill, for making or debugging a mod in a session
 - `tool.call`, a guard's `.catch` handler, and `next.called`: https://code.claude.com/docs/en/plugins/mods/events.md — checked 2026-12-11
 - `prompt.context` and its `userEmail` block, `session.start` on a reload or respawn, a `tool.call` hook with no matcher, a `.catch` handler asked on re-entry, and `$.process.run`: the declarations of Claude Code 2.1.300 that Typechecking names — checked 2026-12-18
+- A `tool.call` matcher taking one tool name or a `RegExp`, and a second `tool.call` hook with no matcher refused at load: `claude plugin validate --strict` and `claude plugin test` on Claude Code 2.1.345 — checked 2026-12-18
+- The options of procps-ng's `pgrep`, `pkill`, and `pidwait`, `-A` (`--ignore-ancestors`) and `pkill`'s `-<signal>` included: `pgrep --help`, `pkill --help`, and `pidwait --help` of procps-ng 4.0.7 — checked 2026-12-18
 
 ## Installation and configuration
 
@@ -23,7 +25,7 @@ Claude Code re-syncs marketplaces with settings only when a session starts; `/re
 
 ## Working on a mod
 
-Pure logic stands in its own module and `register.ts` is the shell around it: `steer.ts` computes the rewrite as a `kind`-keyed outcome, and the hook in `register.ts` decides what reaches the model and when the person is told. `push-guard.ts` judges a command, `shell-words.ts` splits it into simple commands, and `filter-programs.ts` reads whether a `sed` or `awk` program can execute a command; the `tool.call` hook denies what a judgment refuses. `identity-guard.ts` reads addresses out of a context block and out of git's output, says which tools are exempt, and judges a call's input, and its `AddressRegistry` holds the addresses learned for the life of a plugin load. Tests stand under `tests/`.
+Pure logic stands in its own module and `register.ts` is the shell around it: `steer.ts` computes the rewrite as a `kind`-keyed outcome, and the hook in `register.ts` decides what reaches the model and when the person is told. `push-guard.ts` judges a command, `ancestor-guard.ts` judges whether a command runs a process lookup that matches its own shells and reads whether `pgrep`'s help offers `-A`, `shell-words.ts` splits a command into simple commands and names a word's program, and `filter-programs.ts` reads whether a `sed` or `awk` program can execute a command; the `tool.call` hook denies what a judgment refuses. `identity-guard.ts` reads addresses out of a context block and out of git's output, says which tools are exempt, and judges a call's input, and its `AddressRegistry` holds the addresses learned for the life of a plugin load. Tests stand under `tests/`.
 
 The loader refuses a module that passes `$` to anything but a function declared at the top of its file, so a helper that calls the engine stands at the top level and takes the state it needs as a parameter. Observed on Claude Code 2.1.300 under `claude plugin test`.
 
@@ -81,3 +83,22 @@ The guard reads the call's input and nothing else, so these pass it:
 - An address read at run time, such as `$(git config user.email)`, or written to a file by `Write` or `Edit` and sent by a later call naming the path.
 - An address in another encoding, or split into pieces.
 - A `user.email` set only in a repository other than the session's working directory.
+
+## The ancestor guard
+
+Claude Code runs a Bash or Monitor command through a shell whose arguments hold the whole command text, so a `pgrep -f` or `pkill -f` pattern matches that shell, and a name match reaches the processes above it, Claude Code included. A wait on such a lookup never ends, and a kill ends the command itself. procps-ng's `-A` (`--ignore-ancestors`) leaves the caller's ancestors out of the match.
+
+`ancestorVerdict` refuses a command where a `pgrep`, `pkill`, or `pidwait` in it runs without `-A`, whether it matches by pattern or by name. It reads each simple command, those inside command and process substitutions included, and the first word in one that names one of the three starts the call whatever stands before it, so `timeout`, `sudo`, `watch`, and `xargs` need no grammar of their own. The call's options are read to the end of its simple command or to `--`, the way getopt reads them: combined short flags, a flag taking the rest of its word or the next word as its value, long options by a unique prefix, and `pkill`'s first `-<signal>` word, which names a signal rather than flags, so `pkill -ALRM` holds no `-A`. `-h`, `-V`, `--help`, and `--version` match nothing and clear.
+
+A simple command whose first word, read past assignments and keywords such as `if` and `do`, is a text command (`echo`, `printf`, `rg`, `grep`, `cat`, `man`, `which`, and the like) is data. In a simple command naming an evaluator (the shells, `eval`, `ssh`, `watch`, `su`, `sudo`, `doas`, `env`, `xargs`, `parallel`, `flock`, `script`, `nix-shell`, and `tmux`), every other word naming one of the three is read again as a command, and so are its heredocs and here-strings and the words of the commands piped into it, at most 8 levels deep and 64 texts in all. A command naming one of the three that the guard cannot read is refused, and the hook's `.catch` refuses one naming any of them when the guard throws before calling `next`.
+
+One `tool.call` hook, matched by a pattern, judges Bash and Monitor calls; a Monitor call watching a socket carries no command and runs. A refusal stands only where the machine's `pgrep` offers `-A`: the first refused call runs `pgrep --help` once per plugin load, help listing `--ignore-ancestors` keeps the refusal, and help listing none lets the command run, as on macOS, whose `pgrep` leaves its ancestors out already and takes no `-A`. `pgrep` failing to run raises a toast and refuses, and is asked again on a later refused call, up to three times.
+
+The guard reads the command line and nothing else, so these pass it:
+
+- A lookup in a script file run by path, which matches nothing of the command's own shell either unless the command hands the script's text to a shell.
+- A string evaluated by a program the guard does not name as an evaluator.
+- A word naming one of the three in a command piped into an evaluator, as `echo pgrep -f server | sh` holds, where the quoted form `echo 'pgrep -f server' | sh` is refused.
+- A lookup whose program word is an expansion, such as `$lookup -f server`.
+
+A word naming one of the three anywhere in a simple command that is not data starts a call, so `cargo run -- pgrep` is refused.
