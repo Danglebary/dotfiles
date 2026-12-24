@@ -312,6 +312,7 @@
             jq --exit-status --arg workstreams "under ~/.histra/workstreams," \
               '.autoMode.allow | map(select(startswith("histra Workstream Merges:")))[0] | contains($workstreams)' "$personal"
             jq --exit-status '[.permissions.ask[]? | select(contains("gh pr merge"))] == []' "$personal"
+            jq --exit-status '.env.METER_RESTART_COMMANDS == "/histra:pickup /pirr:pickup"' "$personal"
 
             jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' ${overlaySettingsFile personalGatedConfiguration}
             jq --exit-status '.extraKnownMarketplaces.histra.source.path == "/srv/histra"' ${overlaySettingsFile personalElsewhereConfiguration}
@@ -322,6 +323,7 @@
             done
             jq --exit-status '.extraKnownMarketplaces // {} | has("histra") | not' "$impersonal"
             jq --exit-status 'has("autoMode") | not' "$impersonal"
+            jq --exit-status '.env // {} | has("METER_RESTART_COMMANDS") | not' "$impersonal"
             jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(pirr "))] == []' "$impersonal"
             jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(histra "))] == []' "$impersonal"
             touch $out
@@ -336,6 +338,7 @@
             jq --exit-status '[.permissions.allow[]? | select(startswith("Bash(histra "))] == []' "$base"
             jq --exit-status '.extraKnownMarketplaces | has("dotfiles") | not' "$base"
             jq --exit-status '.extraKnownMarketplaces | has("histra") | not' "$base"
+            jq --exit-status '.env | has("METER_RESTART_COMMANDS") | not' "$base"
             jq --exit-status '.permissions.deny | index("AskUserQuestion") != null' "$base"
             touch $out
           '';

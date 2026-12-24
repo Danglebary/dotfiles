@@ -147,6 +147,7 @@ let
       "histra@histra" = true;
       "histra-tui@histra" = true;
     };
+    env.METER_RESTART_COMMANDS = "/histra:pickup /pirr:pickup";
     permissions.allow = [
       "Bash(histra decisions --id:*)"
       "Bash(histra decisions read:*)"
@@ -210,7 +211,8 @@ in
       Whether the overlay carries the personal settings: this repository's
       dotfiles plugin, installed from GitHub with autoUpdate on; the histra and
       histra-tui plugins from the checkout at claudeHome.personal.histraCheckout;
-      the histra read verbs' allow entries; and the auto-mode environment and
+      the histra read verbs' allow entries; the environment variable naming to
+      meter the commands that take work back up; and the auto-mode environment and
       allow entries describing a machine the user owns alone; a Comments topic
       replacing the base layer's, which sends each why to the repository's
       Histra ledger; a Rust rules file on the comments Rust admits; and a Git
