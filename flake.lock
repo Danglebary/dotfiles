@@ -49,11 +49,11 @@
         "rust-overlay": "rust-overlay_2"
       },
       "locked": {
-        "lastModified": 1798139755,
-        "narHash": "sha256-8A2kHLF6XRCTKq1g0DTBjCF2RR5GVZ5HqPfTHGSzS70=",
+        "lastModified": 1798144899,
+        "narHash": "sha256-qJBPLSqERQzBRISvB9DYv4qyDFsOztIGtAqpY9HjDtI=",
         "owner": "Danglebary",
         "repo": "meter",
-        "rev": "da4f091cc91b640d0c0e2e7515e138b709877df2",
+        "rev": "af03e1dc3d7e5e86c047e17f2c86ff0586f18c93",
         "type": "github"
       },
       "original": {
