@@ -188,7 +188,10 @@ let
   personalRules."rust/comments" = builtins.readFile ./claude/personal/rules/rust/comments.md;
 in
 {
-  imports = [ pluginTools ];
+  imports = [
+    pluginTools
+    ./shell/home.nix
+  ];
 
   options.claudeHome.overlay.settings = lib.mkOption {
     type = settingsFormat.type;
