@@ -197,11 +197,11 @@
         "tally": "tally"
       },
       "locked": {
-        "lastModified": 1792039923,
-        "narHash": "sha256-I71EhyLnxV7yK8BSGgqQcJNg2xhk2lpIsgfA6uSbZNU=",
+        "lastModified": 1798144810,
+        "narHash": "sha256-iFXvL3F+jAaLo7bR+kzw+8iWcHQyz7+q2tS3jNfVMp4=",
         "owner": "Danglebary",
         "repo": "splice",
-        "rev": "05d4cd3db6a6e48e104bf20c48a5d0490491c948",
+        "rev": "47dbe3d069d42b5374bbf4dbb1b79788c5fa7d2e",
         "type": "github"
       },
       "original": {
