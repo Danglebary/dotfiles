@@ -10,6 +10,12 @@ My software development environment, as a [home-manager](https://github.com/nix-
 
 The packages come from this flake's own `nixpkgs`, pinned by `flake.lock`. A consumer that wants one package set makes it follow its own input.
 
+## The shell
+
+`shellHome.enable = true;` has home-manager write the machine's shell startup files. It is off by default. The settings live in [`shell/home.nix`](shell/home.nix), for bash and zsh alike: a command history of 10,000 lines that saves a command repeated in a row once, the aliases `l`, `ll`, and a colored `ls`, and direnv with nix-direnv. It configures bash on Linux and zsh on macOS, and a machine whose user runs the other shell sets `programs.bash.enable` and `programs.zsh.enable` itself.
+
+home-manager stops an activation that would replace a file it did not write, so a machine holding shell startup files of its own, such as `~/.bashrc` or `~/.zshrc`, moves them aside before turning this on. Every value here is a default: a machine's own value for the same home-manager option wins. A machine's own aliases go through `home.shellAliases`, where they join these three or replace one by name.
+
 ## Using it
 
 Add the flake as an input and import the module into a user's home-manager configuration. As a NixOS module:
@@ -63,7 +69,7 @@ Where the base layer installs the tool's plugin from a marketplace of the input'
 nix flake check
 ```
 
-It builds the module's whole activation package, every tool included, runs the `claude/tests` bats suite, and checks the formatting. `nix fmt -- *.nix` formats.
+It builds the module's whole activation package, every tool included, runs the `claude/tests` bats suite, runs the `shell/tests` one in real bash and zsh sessions, and checks the formatting. `nix fmt -- *.nix` formats.
 
 It also runs Claude Code's own validation over the marketplace and the plugin, with warnings failing it. The plugin's mod tests run outside it, through Claude Code's test command:
 

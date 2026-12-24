@@ -129,6 +129,60 @@
           commentsReplacedConfiguration = homeConfiguration (moduleWith {
             claudeHome.overlay.replacements.comments = "# Comments\n\n- Write none.";
           });
+          shellConfiguration = homeConfiguration (moduleWith {
+            shellHome.enable = true;
+          });
+          switchedShellConfiguration = homeConfiguration (moduleWith {
+            shellHome.enable = true;
+            programs.bash.enable = pkgs.stdenv.hostPlatform.isDarwin;
+            programs.zsh.enable = !pkgs.stdenv.hostPlatform.isDarwin;
+          });
+          shellCheckHomeDirectory = "/tmp/dotfiles-shell-check-home";
+          ownSettingsShellConfiguration = homeConfiguration (moduleWith {
+            shellHome.enable = true;
+            home.shellAliases = {
+              l = "ls -1";
+              ll = "ls -la";
+              ls = "ls --color=never";
+            };
+            programs.bash = {
+              enable = true;
+              enableCompletion = false;
+              historyControl = [ "erasedups" ];
+              historyFileSize = 60000;
+              historySize = 50000;
+              shellOptions = [ "globstar" ];
+            };
+            programs.zsh = {
+              enable = true;
+              enableCompletion = false;
+              history = {
+                append = false;
+                extended = true;
+                ignoreDups = false;
+                ignoreSpace = true;
+                save = 60000;
+                share = true;
+                size = 50000;
+              };
+            };
+            programs.direnv = {
+              enableBashIntegration = false;
+              enableZshIntegration = false;
+              nix-direnv.enable = false;
+            };
+          });
+          direnvOffShellConfiguration = homeConfiguration (moduleWith {
+            shellHome.enable = true;
+            programs.direnv.enable = false;
+          });
+          bothShellsConfiguration = homeConfiguration (moduleWith {
+            shellHome.enable = true;
+            programs.bash.enable = true;
+            programs.zsh.enable = true;
+            home.sessionVariables.SHELL_CHECK_VARIABLE = "set once";
+            home.homeDirectory = nixpkgs.lib.mkForce shellCheckHomeDirectory;
+          });
           pluginToolsConfiguration = homeConfiguration self.homeManagerModules.pluginTools;
           checkHomeDirectory = (checkHome pkgs).home.homeDirectory;
           overlayGitGuidePath = ".claude/overlay/guide/git.md";
@@ -455,6 +509,33 @@
             find ${self} -type f -name '*.nix' -exec nixfmt --check {} +
             touch $out
           '';
+
+          shell =
+            let
+              isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+            in
+            pkgs.runCommand "dotfiles-shell-tests"
+              {
+                nativeBuildInputs = [
+                  pkgs.bats
+                  pkgs.bashInteractive
+                  pkgs.zsh
+                  pkgs.direnv
+                ];
+                SHELL_HOME_FILES = bothShellsConfiguration.config.home-files;
+                SHELL_HOME_DIRECTORY = shellCheckHomeDirectory;
+                UNSET_HOME_FILES = defaultConfiguration.config.home-files;
+                PLATFORM_HOME_FILES = shellConfiguration.config.home-files;
+                PLATFORM_SHELL = if isDarwin then "zsh" else "bash";
+                SWITCHED_HOME_FILES = switchedShellConfiguration.config.home-files;
+                SWITCHED_SHELL = if isDarwin then "bash" else "zsh";
+                OWN_SETTINGS_HOME_FILES = ownSettingsShellConfiguration.config.home-files;
+                DIRENV_OFF_HOME_FILES = direnvOffShellConfiguration.config.home-files;
+              }
+              ''
+                bats ${./shell/tests}
+                touch $out
+              '';
 
           plugin = tools.runCommand "dotfiles-plugin" { nativeBuildInputs = [ tools.claude-code ]; } ''
             export HOME=$TMPDIR
