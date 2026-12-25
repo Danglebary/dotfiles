@@ -216,8 +216,10 @@ in
       meter the commands that take work back up; and the auto-mode environment and
       allow entries describing a machine the user owns alone; a Comments topic
       replacing the base layer's, which sends each why to the repository's
-      Histra ledger; a Rust rules file on the comments Rust admits; and a Git
-      topic line on the trailers a commit carries. It also turns
+      Histra ledger; a Cleanup reach topic replacing the base layer's, which
+      puts the upkeep of the user's own repositories in an agent's scope; a
+      Rust rules file on the comments Rust admits; and a Git topic line on the
+      trailers a commit carries. It also turns
       claudeHome.mergeApproval.enable off at default priority, so a personal
       machine merges without the go-ahead unless it turns the gate back on;
       while the gate is off, the overlay carries a Git topic line making a
