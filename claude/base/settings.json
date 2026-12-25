@@ -77,6 +77,7 @@
   "showThinkingSummaries": true,
   "skipWorkflowUsageWarning": true,
   "remoteControlAtStartup": false,
+  "autoCompactWindow": 1000000,
   "idleCompaction": false,
   "autoContinueAtUsageLimit": true,
   "showMessageTimestamps": true,
