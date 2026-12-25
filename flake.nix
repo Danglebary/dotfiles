@@ -187,6 +187,7 @@
           checkHomeDirectory = (checkHome pkgs).home.homeDirectory;
           overlayGitGuidePath = ".claude/overlay/guide/git.md";
           overlayCommentsReplacementPath = ".claude/overlay/replacements/comments.md";
+          overlayCleanupReachReplacementPath = ".claude/overlay/replacements/cleanup-reach.md";
           overlayRustRulePath = ".claude/overlay/rules/rust/comments.md";
           homeFiles = configuration: configuration.config.home.file;
           overlaySettingsFile =
@@ -350,6 +351,10 @@
                 message = "claudeHome.personal.enable = false still writes ~/${overlayCommentsReplacementPath}.";
               }
               {
+                found = builtins.hasAttr overlayCleanupReachReplacementPath (homeFiles defaultConfiguration);
+                message = "claudeHome.personal.enable = false still writes ~/${overlayCleanupReachReplacementPath}.";
+              }
+              {
                 found = builtins.hasAttr overlayRustRulePath (homeFiles defaultConfiguration);
                 message = "claudeHome.personal.enable = false still writes ~/${overlayRustRulePath}.";
               }
@@ -369,6 +374,16 @@
                 exit 1
               fi
               jq --exit-status '.topics[] | select(.name == "comments") | .layers == ["overlay"]' personal/manifest.json
+
+              cleanup_reach_topic="$(cat personal/topics/cleanup-reach.md)"
+              [ "$cleanup_reach_topic" = "$(cat "$overlay/replacements/cleanup-reach.md")" ]
+              [[ "$instructions" == *"$cleanup_reach_topic"* ]]
+              jq --exit-status '.topics[] | select(.name == "cleanup-reach") | .layers == ["overlay"]' personal/manifest.json
+              cleanup_limit='nything wider is proposed, not performed'
+              if grep --quiet --recursive --fixed-strings "$cleanup_limit" personal; then
+                printf 'the personal composition still confines cleanup to what a change touches\n' >&2
+                exit 1
+              fi
 
               git_topic="$(cat ${./claude/base/guide/git.md})"$'\n\n'"$(cat "$overlay/guide/git.md")"
               [ "$(cat personal/topics/git.md)" = "$git_topic" ]
@@ -400,7 +415,9 @@
                 printf 'claudeHome.personal.enable = false composes the Machines topic\n' >&2
                 exit 1
               fi
-              personal_bullets="$(cat "$overlay/guide/git.md" "$overlay/guide/machines.md" "$overlay/replacements/comments.md" "$rust_rule" | grep --extended-regexp '^- \*\*')"
+              limited_topics="$(grep --recursive --files-with-matches --fixed-strings "$cleanup_limit" impersonal/topics)"
+              [ "$limited_topics" = "impersonal/topics/cleanup-reach.md" ]
+              personal_bullets="$(cat "$overlay/guide/git.md" "$overlay/guide/machines.md" "$overlay/replacements/comments.md" "$overlay/replacements/cleanup-reach.md" "$rust_rule" | grep --extended-regexp '^- \*\*')"
               grep --quiet --fixed-strings -- "$trailer_rule" <<< "$personal_bullets"
               grep --quiet --fixed-strings -- "$machines_rule" <<< "$personal_bullets"
               while IFS= read -r bullet; do
