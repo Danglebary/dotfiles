@@ -185,6 +185,7 @@ let
   '';
 
   personalReplacements.comments = builtins.readFile ./claude/personal/replacements/comments.md;
+  personalReplacements.cleanup-reach = builtins.readFile ./claude/personal/replacements/cleanup-reach.md;
 
   personalRules."rust/comments" = builtins.readFile ./claude/personal/rules/rust/comments.md;
 in
