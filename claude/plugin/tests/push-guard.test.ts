@@ -5,6 +5,8 @@ import { GuardFailureVerdictKind, guardFailureVerdict, PushVerdictKind, pushVerd
 
 const CLEAR: PushVerdict = { kind: PushVerdictKind.clear }
 const MIRROR_REASON = '`--mirror` force-updates and deletes every branch on the remote, main and master included'
+const SKIPPED_CHECKS_REASON =
+  '`--no-verify` skips the checks git runs before a push: push without it, and fix what a check refuses'
 const NO_REFSPEC_REASON = 'it forces, deletes, or prunes with no refspec, so configuration chooses the branches it rewrites'
 const MAIN_REASON = 'it force-updates `main` through `main`'
 const GIT_ENVIRONMENT_REASON = 'it names a `GIT_` environment variable, which can change what a push does'
@@ -66,6 +68,9 @@ const CLEAR_ROWS: readonly { name: string; command: string }[] = [
   { name: 'an ordinary push naming no remote', command: 'git push' },
   { name: 'an ordinary push naming a remote alone', command: 'git push origin' },
   { name: 'an upstream push of HEAD', command: 'git push -u origin HEAD' },
+  { name: 'a push asking for its checks', command: 'git push --verify origin feature' },
+  { name: 'a commit skipping its own checks', command: 'git commit --no-verify -m "push later"' },
+  { name: 'a commit message naming the option', command: 'git commit -m "Refuse git push --no-verify"' },
   { name: 'an ordinary push of every branch naming no refspec', command: 'git push --all origin' },
   { name: 'an ordinary push piped into tail', command: 'git push -u origin feature 2>&1 | tail -3' },
   { name: 'an ordinary push piped into sed without e', command: "git push origin feature 2>&1 | sed 's/remote: //'" },
@@ -160,6 +165,11 @@ const REFUSED_ROWS: readonly { name: string; command: string; reason: string }[]
     reason: '`git push --del` is an option this guard does not read',
   },
   { name: '--mirror', command: 'git push --mirror origin', reason: MIRROR_REASON },
+  { name: '--no-verify', command: 'git push --no-verify origin feature', reason: SKIPPED_CHECKS_REASON },
+  { name: '--no-verify after the branch', command: 'git push origin feature --no-verify', reason: SKIPPED_CHECKS_REASON },
+  { name: '--no-verify behind timeout', command: 'timeout 60 git push --no-verify', reason: SKIPPED_CHECKS_REASON },
+  { name: '--no-verify under git-push', command: 'git-push --no-verify origin feature', reason: SKIPPED_CHECKS_REASON },
+  { name: '--no-verify in a later command', command: 'git add . && git push --no-verify origin feature', reason: SKIPPED_CHECKS_REASON },
   { name: 'a plus refspec on main', command: 'git push origin +main', reason: 'it force-updates `main` through `+main`' },
   { name: 'a quoted plus refspec', command: 'git push origin "+main"', reason: 'it force-updates `main` through `+main`' },
   {

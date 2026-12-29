@@ -1,7 +1,7 @@
 {
   "name": "dotfiles",
-  "version": "0.7.0",
-  "description": "Mods that bring what Claude Code tells the model in line with the user's own instructions: the auto-mode reminder's bash-first steer and the Bash tool's commit-or-push sentence each give way to what the user's own instructions say, a Bash git push that would force-update or delete main or master is refused, so is a tool call outside the user's own connectors whose input holds the user's email address, and so is a Bash or Monitor command running pgrep, pkill, or pidwait without -A on a machine whose pgrep offers it.",
+  "version": "0.8.0",
+  "description": "Mods that bring what Claude Code tells the model in line with the user's own instructions: the auto-mode reminder's bash-first steer and the Bash tool's commit-or-push sentence each give way to what the user's own instructions say, a Bash git push that would force-update or delete main or master, or skip the checks git runs before a push, is refused, so is a tool call outside the user's own connectors whose input holds the user's email address, and so is a Bash or Monitor command running pgrep, pkill, or pidwait without -A on a machine whose pgrep offers it.",
   "author": { "name": "Danglebary" },
   "repository": "https://github.com/Danglebary/dotfiles"
 }

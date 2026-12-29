@@ -38,6 +38,7 @@ const FORCE_PREFIX = '+'
 const REFSPEC_SEPARATOR = ':'
 const MIRROR_OPTION = '--mirror'
 const PRUNE_OPTION = '--prune'
+const SKIPPED_CHECKS_OPTION = '--no-verify'
 const GIT_BUILTINS = `
 add am annotate apply archive backfill bisect blame branch bugreport bundle cat-file check-attr check-ignore
 check-mailmap check-ref-format checkout checkout--worker checkout-index cherry cherry-pick clean clone column commit
@@ -1077,7 +1078,7 @@ export type GuardFailureVerdict = { readonly kind: GuardFailureVerdictKind }
 
 /**
  * Judges a Bash command: one that cannot push is clear, and one that can is clear only where every push in it
- * is read in literal words and neither force-updates nor deletes `main` or `master`.
+ * is read in literal words, neither force-updates nor deletes `main` or `master`, and carries no `--no-verify`.
  */
 export function pushVerdict(command: string): PushVerdict {
   const reading = shellReading(command)
@@ -2025,6 +2026,11 @@ function gitPushVerdict(words: readonly ShellWord[]) {
     return refusal(reading.reason)
   }
   const names = reading.names
+  if (names.includes(SKIPPED_CHECKS_OPTION)) {
+    return refusal(
+      `\`${SKIPPED_CHECKS_OPTION}\` skips the checks git runs before a push: push without it, and fix what a check refuses`,
+    )
+  }
   const refspecWords = reading.operands.slice(1)
   const push: PushReading = {
     isForced: isAnyNamed({ names, candidates: forcingOptions }),
