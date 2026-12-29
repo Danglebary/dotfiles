@@ -1,0 +1,170 @@
+name: Update input
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        input: [excerpt, splice, meter]
+    concurrency:
+      group: update-${{ matrix.input }}
+    env:
+      INPUT: ${{ matrix.input }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          token: ${{ secrets.DOTFILES_TOKEN }}
+
+      - name: Look for a newer release
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node=$(jq --raw-output --arg input "$INPUT" '.nodes.root.inputs[$input] // empty' flake.lock)
+          if [[ -z "$node" ]]; then
+            echo "::error::The flake has no input named $INPUT."
+            exit 1
+          fi
+          type=$(jq --raw-output --arg node "$node" '.nodes[$node].locked.type' flake.lock)
+          if [[ "$type" != github ]]; then
+            echo "::error::The $INPUT input is locked as $type, and only github inputs are updated here."
+            exit 1
+          fi
+          owner=$(jq --raw-output --arg node "$node" '.nodes[$node].locked.owner' flake.lock)
+          repo=$(jq --raw-output --arg node "$node" '.nodes[$node].locked.repo' flake.lock)
+          locked=$(jq --raw-output --arg node "$node" '.nodes[$node].locked.rev' flake.lock)
+
+          tag=$(timeout 30 gh api "repos/$owner/$repo/releases/latest" --jq .tag_name)
+          version=${tag#v}
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The newest release of $INPUT is not tagged with a semantic version."
+            exit 1
+          fi
+          rev=$(timeout 30 gh api "repos/$owner/$repo/commits/tags/v$version" --jq .sha)
+          if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The commit $INPUT $version tags is not a full commit hash."
+            exit 1
+          fi
+
+          comparison=$(timeout 30 gh api "repos/$owner/$repo/compare/$locked...$rev" --jq '{status}' || true)
+          status=$(jq --raw-output .status <<< "$comparison")
+          case "$status" in
+            ahead) ;;
+            identical)
+              echo "::notice::The lock already holds $INPUT $version."
+              exit 0
+              ;;
+            behind)
+              echo "::notice::The lock is already past $INPUT $version."
+              exit 0
+              ;;
+            diverged | 404)
+              echo "::error::The history of $owner/$repo does not lead from the locked commit $locked to $rev, released as $version, so it may have been rewritten. Find out why, and where the release is right, run 'nix flake lock --override-input $INPUT github:$owner/$repo/$rev' and open the pull request by hand."
+              exit 1
+              ;;
+            *)
+              echo "::error::GitHub did not say how $INPUT $version stands to the locked commit $locked. Run this workflow again."
+              exit 1
+              ;;
+          esac
+
+          branch="update-$INPUT-$version"
+          refs=$(timeout 30 gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$branch")
+          taken=$(jq --arg ref "refs/heads/$branch" 'any(.[]; .ref == $ref)' <<< "$refs")
+          if [[ "$taken" == true ]]; then
+            pulls=$(timeout 30 gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" --raw-field "head=$GITHUB_REPOSITORY_OWNER:$branch" --raw-field state=all --jq length)
+            if [[ "$pulls" != 0 ]]; then
+              echo "::notice::The branch $branch already has a pull request."
+              exit 0
+            fi
+            echo "::notice::The branch $branch has no pull request, so one is opened from it."
+            newer=false
+          else
+            newer=true
+          fi
+
+          {
+            echo "newer=$newer"
+            echo "node=$node"
+            echo "source=$owner/$repo"
+            echo "version=$version"
+            echo "rev=$rev"
+            echo "branch=$branch"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/install-nix
+        if: steps.look.outputs.newer == 'true'
+        timeout-minutes: 5
+
+      - name: Update the lock
+        if: steps.look.outputs.newer == 'true'
+        env:
+          NODE: ${{ steps.look.outputs.node }}
+          SOURCE: ${{ steps.look.outputs.source }}
+          REV: ${{ steps.look.outputs.rev }}
+        run: |
+          timeout 300 nix flake lock --override-input "$INPUT" "github:$SOURCE/$REV"
+          locked=$(jq --raw-output --arg node "$NODE" '.nodes[$node].locked.rev' flake.lock)
+          if [[ "$locked" != "$REV" ]]; then
+            echo "::error::The lock holds $locked rather than the released $REV."
+            exit 1
+          fi
+
+      - name: Move the plugin's ref
+        id: ref
+        if: steps.look.outputs.newer == 'true'
+        env:
+          VERSION: ${{ steps.look.outputs.version }}
+        run: |
+          settings=claude/base/settings.json
+          if jq --exit-status --arg input "$INPUT" '.extraKnownMarketplaces | has($input)' "$settings" > /dev/null; then
+            jq --indent 2 --arg input "$INPUT" --arg ref "v$VERSION" '.extraKnownMarketplaces[$input].source.ref = $ref' "$settings" > "$RUNNER_TEMP/settings.json"
+            cp "$RUNNER_TEMP/settings.json" "$settings"
+            echo "moved=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "moved=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push the branch
+        if: steps.look.outputs.newer == 'true'
+        env:
+          MOVED: ${{ steps.ref.outputs.moved }}
+          SOURCE: ${{ steps.look.outputs.source }}
+          VERSION: ${{ steps.look.outputs.version }}
+          REV: ${{ steps.look.outputs.rev }}
+          BRANCH: ${{ steps.look.outputs.branch }}
+        run: |
+          title="Update $INPUT to $VERSION"
+          if [[ "$MOVED" == true ]]; then
+            body=$(printf "Moves the \`%s\` input to %s@%s, released as %s, and installs its plugin from the release's tag, v%s." "$INPUT" "$SOURCE" "$REV" "$VERSION" "$VERSION")
+          else
+            body=$(printf "Moves the \`%s\` input to %s@%s, released as %s. Only the lock changes." "$INPUT" "$SOURCE" "$REV" "$VERSION")
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch --create "$BRANCH"
+          git commit --quiet --message "$title" --message "$body" -- flake.lock claude/base/settings.json
+          timeout 60 git push origin "$BRANCH"
+
+      - name: Open the pull request
+        if: steps.look.outputs.branch != ''
+        env:
+          GH_TOKEN: ${{ secrets.DOTFILES_TOKEN }}
+          BRANCH: ${{ steps.look.outputs.branch }}
+        run: |
+          timeout 60 git fetch --depth 1 origin "refs/heads/$BRANCH"
+          title=$(git log -1 --format=%s FETCH_HEAD)
+          body=$(git log -1 --format=%b FETCH_HEAD)
+          timeout 60 gh pr create --base main --head "$BRANCH" --title "$title" --body "$body"

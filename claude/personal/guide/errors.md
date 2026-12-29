@@ -1,0 +1,1 @@
+- **An error shown to the person or agent whose command or tool call failed says how to fix the problem, wherever the program can tell the fix.** This covers command-line tools, hooks, and tools an agent calls, whose reader can act on the message at once and try again. A server's logs and its replies to requests are outside it.

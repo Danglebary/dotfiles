@@ -1,0 +1,16 @@
+---
+paths:
+  - "**/*.rs"
+---
+
+# Rust: types
+
+- **The type system is the first tool against a mistake.** A mistake the compiler can refuse is made one it refuses, before an assertion, a test, or a convention is asked to catch it. Newtypes, type-state, traits, and generics are ordinary Rust for this, never machinery to be argued up to.
+- **An abstraction is judged by the mistakes it stops from compiling, never by how many callers or implementors it has.** Before adding or leaving out a type or a trait, name the mistake it would refuse. One that refuses a mistake somebody could make here is what the task requires, so Control flow's minimum of abstractions and Principles' stay-minimal rule admit it with a single caller.
+- **A claim about what the compiler refuses is compiled before it is made.** Write the mistake, compile it with the type and without it, and report both results. "A `match` already covers that" and "Rust can't express that" are claims of this kind. Where stable Rust refuses one spelling, such as `[u8; Self::SIZE_BYTES]` in a trait's own signature, try the others before giving up the idea, and take the one that keeps the call sites as they were wanted: an associated type that each `impl` sets to that array leaves `SIZE_BYTES` an associated constant, where a const parameter would put the size in every signature.
+- **A value with a meaning has a type of its own.** Bytes that passed a check, a number with a unit, and an identifier each get a newtype with private fields, and its constructor is the check. A function hands back that type, never a bare slice, array, or number whose meaning only the function's name carries.
+- **A step that must come first is a type the next step asks for.** Where bytes are validated before their fields are read, reading takes the validated type and nothing else does, so skipping the check doesn't compile. The type stands in a module of its own, since a private field is open to the whole module that declares it. Where two kinds share one representation, such as two layouts of the same size, a type parameter naming the kind keeps one from passing for the other.
+- **A conversion is spelled as one.** Turning a checked type into the type it stands for cannot fail, so it is a `From`, and one that can fail is a `from_…` or `to_…` returning a `Result`. A name such as `read_fields` says an accessor and hides that the function builds a value.
+- **Types that owe the same functions share a trait.** This holds from the first implementor where more are certain to come, such as the versions of a stored format. What each type decides for itself is a required item. A step no type may leave out, such as checking before reading, is a provided method that takes the step for all of them.
+- **An enum and a trait answer different questions, and code often needs both.** An enum with an exhaustive `match` picks the type when only the running program knows which one it has, and refuses a missing variant. A trait refuses a missing function. Having one is no argument against the other.
+- **A signature says how its output depends on its input.** A generic, an associated type, or a lifetime carries the relation, and a constant standing for "large enough for any of them" is the smell: it changes for every caller when one member grows.

@@ -1,0 +1,109 @@
+{
+  "cleanupPeriodDays": 3650,
+  "env": {
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING": "1"
+  },
+  "model": "opus",
+  "modelSettings": {
+    "claude-fable-5-1": {
+      "effortLevel": "high"
+    },
+    "claude-fable-5-2": {
+      "effortLevel": "high"
+    },
+    "claude-opus-5-5": {
+      "effortLevel": "xhigh"
+    },
+    "claude-opus-5-6": {
+      "effortLevel": "xhigh"
+    }
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "meter statusline",
+    "refreshInterval": 60
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/bin/compose-home",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/bin/compose-home",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(gh repo view:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git status:*)"
+    ],
+    "ask": [
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)"
+    ],
+    "deny": [
+      "AskUserQuestion"
+    ]
+  },
+  "autoMode": {
+    "allow": [
+      "$defaults",
+      "Read-Only Inspection: A command built only from read-only tools — git status, log, show, diff, and rev-list; gh repo view; rg without --pre; ls; find without -delete or -exec; print-only awk; jq; cat, head, tail, and wc on files that hold no credentials; a project CLI's documented read verbs — that writes nothing beyond stdout or the session scratchpad is allowed. It is judged on its own content: a denied, approved, or attempted action earlier in the transcript does not carry its category over to a later read.",
+      "Credential Presence Checks: Testing whether a secret file exists or is readable (test -r, test -e, stat, ls -l), or whether an environment variable is set ([ -n \"${VAR:-}\" ]), is allowed when no part of the command prints, copies, or transmits the value.",
+      "Working-Tree Edits From Bash: Editing, appending to, or removing lines from files inside the session's repository working tree through Bash — splice, a heredoc append — is a Local Operation exactly as the Edit tool is: git restores it, and a versioned file in the working tree is not a shared resource. Files that configure the agent itself (anything under .claude/, settings files, git hooks) are excluded."
+    ]
+  },
+  "tui": "fullscreen",
+  "showThinkingSummaries": true,
+  "skipWorkflowUsageWarning": true,
+  "remoteControlAtStartup": false,
+  "autoCompactWindow": 1000000,
+  "idleCompaction": false,
+  "autoContinueAtUsageLimit": true,
+  "showMessageTimestamps": true,
+  "syncClaudeAiPlugins": false,
+  "syncClaudeAiSkills": false,
+  "skipAutoPermissionPrompt": true,
+  "extraKnownMarketplaces": {
+    "excerpt": {
+      "source": {
+        "source": "github",
+        "repo": "Danglebary/excerpt",
+        "ref": "v0.7.1"
+      },
+      "autoUpdate": true
+    },
+    "splice": {
+      "source": {
+        "source": "github",
+        "repo": "Danglebary/splice",
+        "ref": "v0.7.1"
+      },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": {
+    "excerpt@excerpt": true,
+    "splice@splice": true
+  }
+}

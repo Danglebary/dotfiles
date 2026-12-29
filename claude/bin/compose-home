@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+claude_home="$HOME/.claude"
+layers=("$claude_home/base")
+if [ -d "$claude_home/overlay" ]; then
+  layers+=("$claude_home/overlay")
+fi
+exec bash "$script_dir/compose" "$claude_home" "${layers[@]}"
