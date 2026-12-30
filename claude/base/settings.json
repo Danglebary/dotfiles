@@ -89,7 +89,7 @@
       "source": {
         "source": "github",
         "repo": "Danglebary/excerpt",
-        "ref": "v0.7.1"
+        "ref": "v0.8.0"
       },
       "autoUpdate": true
     },
