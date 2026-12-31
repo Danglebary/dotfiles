@@ -1,6 +1,7 @@
 {
   claudeSource,
   lib,
+  onDemandPath,
   overlay,
   pkgs,
 }:
@@ -65,10 +66,30 @@ let
     overlay.guide
   ];
 
+  loadedTopics = builtins.removeAttrs topics overlay.onDemand;
+  onDemandTopics = builtins.removeAttrs topics (builtins.attrNames loadedTopics);
+  loadedTexts = builtins.attrValues loadedTopics;
+  onDemandAssertions =
+    topic:
+    let
+      pointer = "`~/${onDemandPath}/${topic}.md`";
+    in
+    [
+      {
+        assertion = builtins.hasAttr topic topics;
+        message = "claudeHome.overlay.onDemand names ${topic}, a topic the guide does not carry. Name one of its topics: ${lib.concatStringsSep ", " (builtins.attrNames topics)}.";
+      }
+      {
+        assertion = builtins.any (lib.hasInfix pointer) loadedTexts;
+        message = "claudeHome.overlay.onDemand takes ${topic} out of the topics every session loads, and none of those names ${pointer}, so no session would learn of it. Name that path, and when to read it, in a loaded topic through claudeHome.overlay.guide.";
+      }
+    ];
+
   topicFile = topic: text: {
-    name = "guide/${topic}.md";
+    name = "${topic}.md";
     value = pkgs.writeText "claude-guide-${topic}.md" text;
   };
+  topicFolder = name: folderTopics: pkgs.linkFarm name (lib.mapAttrs' topicFile folderTopics);
   overlayRuleFile =
     path: text:
     let
@@ -78,19 +99,29 @@ let
       name = "overlay/${path}.md";
       value = pkgs.writeText "claude-overlay-rule-${storeName}.md" text;
     };
-  topicFiles = lib.mapAttrs' topicFile topics;
   overlayRuleFiles = lib.mapAttrs' overlayRuleFile overlay.rules;
   linkedRules = pkgs.linkFarm "claude-rules-links" (
-    topicFiles // overlayRuleFiles // { base = baseRulesPath; }
+    overlayRuleFiles
+    // {
+      base = baseRulesPath;
+      guide = topicFolder "claude-guide-links" loadedTopics;
+    }
   );
+
+  plainFolder =
+    name: links:
+    pkgs.runCommandLocal name { } ''
+      cp --recursive --dereference ${links} $out
+    '';
 in
 {
   assertions =
     map baseTopicAssertion baseTopicNames
     ++ map overlayTopicAssertion (builtins.attrNames overlay.guide)
-    ++ lib.concatMap replacementAssertions (builtins.attrNames overlay.replacements);
+    ++ lib.concatMap replacementAssertions (builtins.attrNames overlay.replacements)
+    ++ lib.concatMap onDemandAssertions overlay.onDemand;
 
-  rules = pkgs.runCommandLocal "claude-rules" { } ''
-    cp --recursive --dereference ${linkedRules} $out
-  '';
+  rules = plainFolder "claude-rules" linkedRules;
+
+  onDemand = plainFolder "claude-on-demand" (topicFolder "claude-on-demand-links" onDemandTopics);
 }
