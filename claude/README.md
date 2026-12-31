@@ -5,7 +5,7 @@ My global [Claude Code](https://claude.com/claude-code) configuration, which thi
 ## What's here
 
 - `base/` — the base layer: the guide, one file per topic, the TypeScript rules, and the settings
-- `personal/` — the personal overlay's guide text and rules, which `claudeHome.personal.enable` adds
+- `personal/` — the personal overlay's guide text and rules, which `claudeHome.personal.enable` adds, with the topic that points to those a session reads only when it needs them
 - `bin/compose-home` — writes `~/.claude/settings.json` at every activation, session start, and session end
 - `bin/compose-settings` — merges the layers' settings into one file, through `bin/merge-settings.jq`
 - `bin/remove-joined-guide` — clears the guide an earlier version of this module joined into `~/.claude/CLAUDE.md`, which would otherwise load beside the rules files
@@ -18,13 +18,14 @@ My global [Claude Code](https://claude.com/claude-code) configuration, which thi
 | Path in `~/.claude` | Holds |
 |---|---|
 | `rules/dotfiles/guide/<topic>.md` | One guide topic, loaded into every session |
+| `on-demand/<topic>.md` | One guide topic a session reads when it needs it, on a machine whose overlay names any |
 | `rules/dotfiles/base/` | The base layer's rules files |
 | `rules/dotfiles/overlay/` | The overlay's rules files |
 | `base/settings.json`, `overlay/settings.json` | The two settings fragments |
 | `settings.json` | Both fragments merged, as a plain file Claude Code can write to |
 | `bin/` | The scripts above |
 
-`rules/dotfiles` is one link into the Nix store, so a guide edit reaches a machine only when a home-manager configuration importing the module is activated. Everything else in `~/.claude` is Claude Code's own state, and a rules file of a machine's own goes anywhere else under `~/.claude/rules/`.
+`rules/dotfiles` and `on-demand` are each one link into the Nix store, so a guide edit reaches a machine only when a home-manager configuration importing the module is activated. Everything else in `~/.claude` is Claude Code's own state, and a rules file of a machine's own goes anywhere else under `~/.claude/rules/`.
 
 An older generation, whose activation joined the guide into `CLAUDE.md`, replaces that file and everything in `rules/`. Before rolling back to one, move any `CLAUDE.md` and rules files of your own out of `~/.claude`.
 
@@ -38,9 +39,10 @@ An overlay changes the guide through the module's options:
 
 - `claudeHome.overlay.guide.<topic>` adds to a base topic, and carries no heading of its own. Where the base has no such topic, it introduces one and opens with a top-level heading.
 - `claudeHome.overlay.replacements.<topic>` replaces a base topic whole, and opens with a top-level heading.
+- `claudeHome.overlay.onDemand` names topics that sessions read when they need them. Each keeps all of its text and goes to `on-demand/<topic>.md`, which Claude Code doesn't load. A loaded topic names that path and says when to read it, as `personal/guide/on-demand.md` does.
 - `claudeHome.overlay.rules.<path>` adds a rules file.
 
-The module refuses a heading where the text adds to a topic, a missing one where it introduces or replaces a topic, a replacement for a topic the base doesn't carry, and a topic both replaced and added to. Nothing else removes what the base wrote. Each refusal stops the build, so a mistake never reaches a machine.
+The module refuses a heading where the text adds to a topic, a missing one where it introduces or replaces a topic, a replacement for a topic the base doesn't carry, a topic both replaced and added to, and an on-demand topic that the guide doesn't carry or no loaded topic points to. Nothing but a replacement removes what the base wrote. Each refusal stops the build, so a mistake never reaches a machine.
 
 The merge gate is the overlay's, so a machine can turn it off: `claudeHome.mergeApproval.enable`, on by default and off by default where `claudeHome.personal.enable` is on, adds the rule that merging waits on my go-ahead to the Git topic and a `permissions.ask` entry for `gh pr merge` to the overlay's settings. The base layer carries neither.
 
@@ -60,7 +62,7 @@ bash ~/.claude/bin/compose-home
 
 A configuration that builds `~/.claude` itself can put this directory's `base/` and `bin/` there, with an overlay of its own at `~/.claude/overlay/`. `compose-home` then finds `base/guide/` and runs `compose`, which joins the guide into `CLAUDE.md`, copies each layer's rules under `rules/<layer>/`, and merges the settings.
 
-A layer there is a directory holding any of `guide/<topic>.md`, `replacements/<topic>.md`, `rules/**/*.md`, and `settings.json`, and `compose` holds it to the same rules the module holds its options to. `manifest.json` records which layers each topic came from.
+A layer there is a directory holding any of `guide/<topic>.md`, `replacements/<topic>.md`, `rules/**/*.md`, and `settings.json`, and `compose` holds it to the same rules the module holds its options to. It has no counterpart to `claudeHome.overlay.onDemand`, so every topic there loads. `manifest.json` records which layers each topic came from.
 
 ## Tests
 

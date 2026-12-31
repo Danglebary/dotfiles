@@ -128,6 +128,23 @@
           introducedTopicConfiguration = homeConfiguration (moduleWith {
             claudeHome.overlay.guide.machines = "# Machines\n\n- One.";
           });
+          onDemandTopicExtendedConfiguration = homeConfiguration (moduleWith {
+            claudeHome.personal.enable = true;
+            claudeHome.overlay.guide.observability = "- A rule of the machine's own.";
+          });
+          pointerExtendedConfiguration = homeConfiguration {
+            imports = [
+              self.homeManagerModules.default
+              {
+                claudeHome.personal.enable = true;
+                claudeHome.overlay.guide.on-demand = "- A pointer of the machine's own.";
+              }
+            ];
+          };
+          allTopicsLoadedConfiguration = homeConfiguration (moduleWith {
+            claudeHome.personal.enable = true;
+            claudeHome.overlay.onDemand = nixpkgs.lib.mkForce [ ];
+          });
           shellConfiguration = homeConfiguration (moduleWith {
             shellHome.enable = true;
           });
@@ -225,6 +242,54 @@
               refused = moduleWith {
                 claudeHome.overlay.replacements.naming = "# Naming";
                 claudeHome.overlay.guide.naming = "- A rule.";
+              };
+            };
+            "an on-demand topic the guide does not carry" = {
+              accepted = moduleWith {
+                claudeHome.overlay.onDemand = [ "numbers" ];
+                claudeHome.overlay.guide.prose = "- Read `~/.claude/on-demand/numbers.md`.";
+              };
+              refused = moduleWith {
+                claudeHome.overlay.onDemand = [ "machines" ];
+                claudeHome.overlay.guide.prose = "- Read `~/.claude/on-demand/machines.md`.";
+              };
+            };
+            "an on-demand topic no loaded topic points to" = {
+              accepted = moduleWith {
+                claudeHome.overlay.onDemand = [ "numbers" ];
+                claudeHome.overlay.guide.prose = "- Read `~/.claude/on-demand/numbers.md`.";
+              };
+              refused = moduleWith {
+                claudeHome.overlay.onDemand = [ "numbers" ];
+              };
+            };
+            "an on-demand topic only an on-demand topic points to" = {
+              accepted = moduleWith {
+                claudeHome.overlay.onDemand = [ "numbers" ];
+                claudeHome.overlay.guide.prose = "- Read `~/.claude/on-demand/numbers.md`.";
+              };
+              refused = moduleWith {
+                claudeHome.overlay.onDemand = [ "numbers" ];
+                claudeHome.overlay.guide.numbers = "- Read `~/.claude/on-demand/numbers.md`.";
+              };
+            };
+            "a home.file entry in the directory of the module's on-demand topics" = {
+              accepted = moduleWith {
+                home.file.".claude/on-demand/notes.md".text = "- A note.";
+              };
+              refused = moduleWith {
+                claudeHome.personal.enable = true;
+                home.file.".claude/on-demand/notes.md".text = "- A note.";
+              };
+            };
+            "a home.file text on the module's on-demand topics" = {
+              accepted = moduleWith {
+                claudeHome.personal.enable = true;
+                home.file.".claude/own".text = "- A note.";
+              };
+              refused = moduleWith {
+                claudeHome.personal.enable = true;
+                home.file.".claude/on-demand".text = "- A note.";
               };
             };
             "a replacement's topic name that is no plain file name" = {
@@ -343,7 +408,9 @@
             gated=${rulesDirectory personalGatedConfiguration}
             impersonal=${rulesDirectory defaultConfiguration}
 
-            [ "$(ls "$personal/guide")" = "$(ls "$base/guide")" ]
+            loaded_base_topics="$(ls "$base/guide" | grep --invert-match --line-regexp --regexp=external-apis.md --regexp=observability.md)"
+            expected_topics="$(printf '%s\n' "$loaded_base_topics" on-demand.md | sort)"
+            [ "$(ls "$personal/guide" | sort)" = "$expected_topics" ]
             diff --recursive "$base/rules" "$personal/base"
             diff --recursive "$overlay/rules" "$personal/overlay"
 
@@ -415,6 +482,39 @@
               exit 1
             fi
             jq --exit-status '[.permissions.ask[] | select(contains("gh pr merge"))] == []' ungated/settings.json
+            touch $out
+          '';
+
+          onDemandTopics = pkgs.runCommand "dotfiles-on-demand-topics" { } ''
+            base=${./claude/base/guide}
+            personal_home=${claudeHomeFiles personalConfiguration}
+            impersonal_home=${claudeHomeFiles defaultConfiguration}
+            loaded=$personal_home/rules/dotfiles/guide
+            impersonal_loaded=$impersonal_home/rules/dotfiles/guide
+
+            [ "$(ls "$personal_home/on-demand")" = $'external-apis.md\nobservability.md' ]
+            for topic_file in "$personal_home"/on-demand/*.md; do
+              file_name="$(basename "$topic_file")"
+              cmp "$topic_file" "$base/$file_name"
+              [ ! -e "$loaded/$file_name" ]
+              grep --quiet --fixed-strings "\`~/.claude/on-demand/$file_name\`" "$loaded/on-demand.md"
+              cmp "$impersonal_loaded/$file_name" "$base/$file_name"
+            done
+            [ ! -e "$impersonal_home/on-demand" ]
+            [ ! -e "$impersonal_loaded/on-demand.md" ]
+
+            extended_home=${claudeHomeFiles onDemandTopicExtendedConfiguration}
+            extended_topic="$(cat "$base/observability.md")"$'\n\n- A rule of the machine'"'"'s own.'
+            [ "$(cat "$extended_home/on-demand/observability.md")" = "$extended_topic" ]
+            [ ! -e "$extended_home/rules/dotfiles/guide/observability.md" ]
+
+            pointer_topic=${rulesDirectory pointerExtendedConfiguration}/guide/on-demand.md
+            extended_pointer="$(cat ${./claude/personal/guide/on-demand.md})"$'\n- A pointer of the machine'"'"'s own.'
+            [ "$(grep --invert-match '^$' "$pointer_topic")" = "$(grep --invert-match '^$' <<< "$extended_pointer")" ]
+
+            all_loaded_home=${claudeHomeFiles allTopicsLoadedConfiguration}
+            [ "$(ls "$all_loaded_home/rules/dotfiles/guide")" = "$(ls "$base")" ]
+            [ ! -e "$all_loaded_home/on-demand" ]
             touch $out
           '';
 

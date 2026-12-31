@@ -29,10 +29,17 @@ let
   };
 
   guide = import ./guide.nix {
-    inherit claudeSource lib pkgs;
+    inherit
+      claudeSource
+      lib
+      onDemandPath
+      pkgs
+      ;
     inherit (config.claudeHome) overlay;
   };
   rulesPath = ".claude/rules/dotfiles";
+  onDemandPath = ".claude/on-demand";
+  hasOnDemandTopics = config.claudeHome.overlay.onDemand != [ ];
 
   settingsFormat = pkgs.formats.json { };
   baseSettingsLayer = pkgs.linkFarm "claude-base-settings" {
@@ -67,8 +74,9 @@ let
   ownedPaths = [
     overlaySettingsPath
     rulesPath
-  ];
-  overlayOwnershipRemedy = "Overlay text and settings go through claudeHome.overlay.guide, claudeHome.overlay.replacements, claudeHome.overlay.rules, and claudeHome.overlay.settings.";
+  ]
+  ++ lib.optional hasOnDemandTopics onDemandPath;
+  overlayOwnershipRemedy = "Overlay text and settings go through claudeHome.overlay.guide, claudeHome.overlay.onDemand, claudeHome.overlay.replacements, claudeHome.overlay.rules, and claudeHome.overlay.settings.";
   homeFileEntries = builtins.attrValues config.home.file;
   enabledHomeFileEntries = builtins.filter (entry: entry.enable) homeFileEntries;
   enclosingEntries =
@@ -90,16 +98,25 @@ let
   entriesIn =
     directory:
     builtins.filter (entry: lib.hasPrefix "${directory}/" "${entry.target}/") enabledHomeFileEntries;
-  rulesContentAssertion =
+  folderContentAssertion =
+    { path, remedy }:
     let
-      entriesAtOrBelow = entriesIn rulesPath;
-      entriesBelow = builtins.filter (entry: entry.target != rulesPath) entriesAtOrBelow;
+      entriesAtOrBelow = entriesIn path;
+      entriesBelow = builtins.filter (entry: entry.target != path) entriesAtOrBelow;
       targets = map (entry: entry.target) entriesBelow;
     in
     {
       assertion = targets == [ ];
-      message = "home.file writes ~/${builtins.concatStringsSep ", ~/" targets}, and the dotfiles module writes everything in ~/${rulesPath}. ${overlayOwnershipRemedy} A rules file of the machine's own goes elsewhere under ~/.claude/rules/.";
+      message = "home.file writes ~/${builtins.concatStringsSep ", ~/" targets}, and the dotfiles module writes everything in ~/${path}. ${remedy}";
     };
+  rulesContentAssertion = folderContentAssertion {
+    path = rulesPath;
+    remedy = "${overlayOwnershipRemedy} A rules file of the machine's own goes elsewhere under ~/.claude/rules/.";
+  };
+  onDemandContentAssertion = folderContentAssertion {
+    path = onDemandPath;
+    remedy = "A topic goes there through claudeHome.overlay.onDemand, and a file of the machine's own goes elsewhere.";
+  };
 
   overlaySettingsAssertion = {
     assertion = builtins.isAttrs overlaySettings;
@@ -172,6 +189,12 @@ let
 
   personalGuide.errors = builtins.readFile ./claude/personal/guide/errors.md;
   personalGuide.git = builtins.readFile ./claude/personal/guide/git.md;
+  personalPointer = builtins.readFile ./claude/personal/guide/on-demand.md;
+  personalGuide.on-demand = lib.mkIf hasOnDemandTopics (lib.mkBefore personalPointer);
+  personalOnDemand = [
+    "external-apis"
+    "observability"
+  ];
 
   defaultBranchSettings.autoMode.allow = [
     "Own Repository Merges: Running gh pr merge --merge on a pull request the session opened, in a repository under github.com/Danglebary, is allowed once the pull request's checks pass, except in a repository whose merges go through a merge verb of its own. Running gh pr merge with --admin, --squash, or --rebase stays outside this rule. The user does not review pull requests in their personal repositories and has dropped the go-ahead on merging them."
@@ -214,8 +237,10 @@ in
       commit message; a Cleanup reach topic replacing the base layer's, which
       puts the upkeep of the user's own repositories in an agent's scope; a
       Rust rules file on the comments Rust admits; an Errors topic line on
-      which errors say how to fix the problem; and a Git topic line keeping a
-      new repository private until the user makes it public. It also turns
+      which errors say how to fix the problem; a Git topic line keeping a
+      new repository private until the user makes it public; and a topic
+      pointing to the Observability and External APIs topics, which a session
+      reads when it needs them in place of loading them. It also turns
       claudeHome.mergeApproval.enable off at default priority, so a personal
       machine merges without the go-ahead unless it turns the gate back on;
       while the gate is off, the overlay carries a Git topic line making a
@@ -234,8 +259,9 @@ in
     default = { };
     description = ''
       Guide topics of the overlay layer, by topic name, each loaded into every
-      session from ~/.claude/rules/dotfiles/guide/<topic>.md. A topic name
-      matches ${topicName.pattern}. Text for a topic the base layer carries follows the
+      session from ~/.claude/rules/dotfiles/guide/<topic>.md unless
+      claudeHome.overlay.onDemand names it. A topic name matches
+      ${topicName.pattern}. Text for a topic the base layer carries follows the
       base's text in that file and opens without a top-level heading, and text
       introducing a topic opens with one; a base topic is replaced whole through
       claudeHome.overlay.replacements. Definitions of one topic from several
@@ -249,12 +275,28 @@ in
     default = { };
     description = ''
       Base topics the overlay layer replaces whole, by topic name, each written
-      to ~/.claude/rules/dotfiles/guide/<topic>.md in place of the base layer's
-      text. A topic name matches ${topicName.pattern} and names a topic the base layer
-      carries, and the text opens with the topic's top-level heading. A
-      replacement for a topic the base layer does not carry is refused, and so
-      is one for a topic claudeHome.overlay.guide also adds to. Definitions of
-      one topic from several modules join into one text.
+      in place of the base layer's text to
+      ~/.claude/rules/dotfiles/guide/<topic>.md, or to the topic's on-demand file
+      where claudeHome.overlay.onDemand names it. A topic name matches
+      ${topicName.pattern} and names a topic the base layer carries, and the
+      text opens with the topic's top-level heading. A replacement for a topic
+      the base layer does not carry is refused, and so is one for a topic
+      claudeHome.overlay.guide also adds to. Definitions of one topic from
+      several modules join into one text.
+    '';
+  };
+
+  options.claudeHome.overlay.onDemand = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    example = [ "observability" ];
+    description = ''
+      Guide topics a session reads when it needs them, by topic name, each
+      written to ~/.claude/on-demand/<topic>.md in place of the rules file every
+      session loads. A topic keeps all of its text, the overlay's included. A
+      topic the guide does not carry is refused, and so is one whose path no
+      loaded topic names, since nothing would tell a session to read it. The
+      module owns ~/.claude/on-demand while this names any topic.
     '';
   };
 
@@ -308,6 +350,7 @@ in
           rulesContentAssertion
           overlaySettingsAssertion
         ]
+        ++ lib.optional hasOnDemandTopics onDemandContentAssertion
         ++ map unreadOverlayAssertion unreadOverlayDirectories
         ++ map autoModeDefaultsMarkerAssertion autoModeListNames;
 
@@ -324,6 +367,7 @@ in
         ".claude/bin".source = "${claudeSource}/bin";
         ${overlaySettingsPath}.source = overlaySettingsFile;
         ${rulesPath}.source = guide.rules;
+        ${onDemandPath} = lib.mkIf hasOnDemandTopics { source = guide.onDemand; };
       };
 
       home.activation.composeClaudeHome = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
@@ -335,6 +379,7 @@ in
     (lib.mkIf config.claudeHome.personal.enable {
       claudeHome.overlay.settings = personalSettings;
       claudeHome.overlay.guide = personalGuide;
+      claudeHome.overlay.onDemand = personalOnDemand;
       claudeHome.overlay.replacements = personalReplacements;
       claudeHome.overlay.rules = personalRules;
       claudeHome.mergeApproval.enable = lib.mkDefault false;
