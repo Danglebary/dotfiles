@@ -141,6 +141,10 @@
               }
             ];
           };
+          impersonalOnDemandConfiguration = homeConfiguration (moduleWith {
+            claudeHome.overlay.onDemand = [ "numbers" ];
+            claudeHome.overlay.guide.prose = "- Read `~/.claude/on-demand/numbers.md`.";
+          });
           allTopicsLoadedConfiguration = homeConfiguration (moduleWith {
             claudeHome.personal.enable = true;
             claudeHome.overlay.onDemand = nixpkgs.lib.mkForce [ ];
@@ -387,6 +391,7 @@
             on_demand_target="$(realpath ${claudeHomeFiles personalConfiguration}/on-demand)"
             jq --exit-status --arg target "$on_demand_target" '.permissions.allow == ["Read(~/.claude/on-demand/**)", "Read(/\($target)/**)"]' "$personal"
             jq --exit-status 'has("permissions") | not' ${overlaySettingsFile allTopicsLoadedConfiguration}
+            jq --exit-status '.permissions | has("allow") | not' ${overlaySettingsFile impersonalOnDemandConfiguration}
 
             jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' ${overlaySettingsFile personalGatedConfiguration}
 
