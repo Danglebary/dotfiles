@@ -159,6 +159,7 @@ let
   '';
 
   personalGuide.errors = builtins.readFile ./claude/personal/guide/errors.md;
+  personalGuide.git = builtins.readFile ./claude/personal/guide/git.md;
 
   defaultBranchSettings.autoMode.allow = [
     "Own Repository Merges: Running gh pr merge --merge on a pull request the session opened, in a repository under github.com/Danglebary, is allowed once the pull request's checks pass, except in a repository whose merges go through a merge verb of its own. Running gh pr merge with --admin, --squash, or --rebase stays outside this rule. The user does not review pull requests in their personal repositories and has dropped the go-ahead on merging them."
@@ -200,8 +201,9 @@ in
       source and sends it where the repository keeps its reasons, or else to the
       commit message; a Cleanup reach topic replacing the base layer's, which
       puts the upkeep of the user's own repositories in an agent's scope; a
-      Rust rules file on the comments Rust admits; and an Errors topic line on
-      which errors say how to fix the problem. It also turns
+      Rust rules file on the comments Rust admits; an Errors topic line on
+      which errors say how to fix the problem; and a Git topic line keeping a
+      new repository private until the user makes it public. It also turns
       claudeHome.mergeApproval.enable off at default priority, so a personal
       machine merges without the go-ahead unless it turns the gate back on;
       while the gate is off, the overlay carries a Git topic line making a

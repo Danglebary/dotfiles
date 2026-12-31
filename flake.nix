@@ -359,6 +359,9 @@
               [ "$(cat personal/topics/git.md)" = "$git_topic" ]
               [[ "$instructions" == *"$git_topic"* ]]
               landing_rule='**Landing your work on the default branch of my repositories is upkeep'
+              private_rule='**A new repository of mine is private, and only I decide that one becomes public.**'
+              grep --quiet --fixed-strings "$private_rule" personal/topics/git.md
+              grep --quiet --fixed-strings "$private_rule" gated/topics/git.md
               grep --quiet --fixed-strings "$landing_rule" personal/topics/git.md
               if grep --quiet --fixed-strings '**Merging is gated on my go-ahead' personal/topics/git.md; then
                 printf 'the personal composition carries the merge gate it turns off\n' >&2
