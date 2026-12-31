@@ -18,3 +18,7 @@ The harness routes file changes to the shell, so the shell is where the instrume
 ## Computing
 
 - **A one-off computation from Bash never runs in Python, whether or not an interpreter is installed.** JSON goes through `jq`, text through `rg` and `awk`, and a computation that outgrows one pipeline becomes a script in the project's primary language, per Tooling.
+
+## Running generated scripts
+
+- **A script whose text a program picked, such as a fuzzer's case, runs in a process namespace of its own.** A script you wrote yourself is outside this rule. `timeout` alone is not enough: it signals only while the command it started is still running, so a case that puts an endless loop in the background and exits at once leaves that loop running, using a core and filling any file it writes to. `bwrap --unshare-pid --die-with-parent`, given the mounts the case needs and run under `timeout`, ends every process the case started, whether the case exits or runs out of time. Each case gets a namespace of its own. macOS has no process namespaces, so there the cases run in a Linux container or on a Linux machine.
