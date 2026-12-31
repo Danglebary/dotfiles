@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+main() {
+  if [ "$#" -ne 1 ]; then
+    printf 'usage: remove-joined-guide <claude-home>\n' >&2
+    exit 2
+  fi
+  local claude_home=$1
+  local joined_guide_record="$claude_home/manifest.json"
+  if [ ! -e "$joined_guide_record" ]; then
+    return
+  fi
+  if [ ! -L "$claude_home/CLAUDE.md" ]; then
+    rm -f "$claude_home/CLAUDE.md"
+  fi
+  rm -rf "$claude_home/topics" "$claude_home/rules/base" "$claude_home/rules/overlay"
+  rm -f "$joined_guide_record"
+}
+
+main "$@"

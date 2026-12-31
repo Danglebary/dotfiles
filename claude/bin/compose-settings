@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+merge_path="$script_dir/merge-settings.jq"
+
+fail() {
+  printf 'compose-settings: %s\n' "$1" >&2
+  exit 1
+}
+
+merge_fragments() {
+  local staging=$1
+  shift
+  local settings='{}' layer fragment
+  for layer in "$@"; do
+    if [ ! -d "$layer" ]; then
+      fail "layer directory $layer does not exist"
+    fi
+    fragment="$layer/settings.json"
+    if [ ! -e "$fragment" ]; then
+      continue
+    fi
+    if ! jq --exit-status 'type == "object"' "$fragment" > /dev/null 2>&1; then
+      fail "$fragment is not a JSON object"
+    fi
+    settings=$(jq --from-file "$merge_path" --argjson overlay "$(cat "$fragment")" <<< "$settings")
+  done
+  jq . <<< "$settings" > "$staging/settings.json"
+}
+
+install_settings() {
+  local staging=$1 output_dir=$2
+  if cmp --silent "$staging/settings.json" "$output_dir/settings.json"; then
+    return
+  fi
+  mv -f "$staging/settings.json" "$output_dir/settings.json"
+}
+
+main() {
+  if [ "$#" -lt 2 ]; then
+    printf 'usage: compose-settings <output-dir> <layer-dir>...\n' >&2
+    exit 2
+  fi
+  local output_dir=$1
+  shift
+  mkdir -p "$output_dir"
+  staging=$(mktemp -d "$output_dir/.compose-settings.XXXXXX")
+  trap 'rm -rf "$staging"' EXIT
+  merge_fragments "$staging" "$@"
+  install_settings "$staging" "$output_dir"
+}
+
+main "$@"

@@ -1,5 +1,5 @@
 {
-  description = "A software development environment as a home-manager module: the coding-agent tools and the Claude Code configuration composed from claude/.";
+  description = "A software development environment as a home-manager module: the coding-agent tools and the Claude Code configuration built from claude/.";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -125,6 +125,9 @@
           commentsReplacedConfiguration = homeConfiguration (moduleWith {
             claudeHome.overlay.replacements.comments = "# Comments\n\n- Write none.";
           });
+          introducedTopicConfiguration = homeConfiguration (moduleWith {
+            claudeHome.overlay.guide.machines = "# Machines\n\n- One.";
+          });
           shellConfiguration = homeConfiguration (moduleWith {
             shellHome.enable = true;
           });
@@ -180,14 +183,10 @@
             home.homeDirectory = nixpkgs.lib.mkForce shellCheckHomeDirectory;
           });
           pluginToolsConfiguration = homeConfiguration self.homeManagerModules.pluginTools;
-          overlayGitGuidePath = ".claude/overlay/guide/git.md";
-          overlayCommentsReplacementPath = ".claude/overlay/replacements/comments.md";
-          overlayCleanupReachReplacementPath = ".claude/overlay/replacements/cleanup-reach.md";
-          overlayRustRulePath = ".claude/overlay/rules/rust/comments.md";
-          homeFiles = configuration: configuration.config.home.file;
+          claudeHomeFiles = configuration: "${configuration.config.home-files}/.claude";
+          rulesDirectory = configuration: "${claudeHomeFiles configuration}/rules/dotfiles";
           overlaySettingsFile =
-            configuration: (homeFiles configuration).".claude/overlay/settings.json".source;
-          overlayLayer = configuration: "${configuration.config.home-files}/.claude/overlay";
+            configuration: configuration.config.home.file.".claude/overlay/settings.json".source;
           refMismatches = pluginRefMismatches system;
           passed = name: pkgs.runCommand name { } "touch $out";
           checkWithoutFaults =
@@ -199,8 +198,34 @@
           evaluates = module: (builtins.tryEval (homeConfiguration module).config.home-files.drvPath).success;
           refusalCases = {
             "a topic name that is no plain file name" = {
-              accepted = moduleWith { claudeHome.overlay.guide.rules = "- A rule."; };
-              refused = moduleWith { claudeHome.overlay.guide."Git/rules" = "- A rule."; };
+              accepted = moduleWith { claudeHome.overlay.guide.rules = "# Rules"; };
+              refused = moduleWith { claudeHome.overlay.guide."Git/rules" = "# Rules"; };
+            };
+            "text adding to a base topic that opens with a heading" = {
+              accepted = moduleWith { claudeHome.overlay.guide.naming = "- A rule."; };
+              refused = moduleWith { claudeHome.overlay.guide.naming = "# Naming"; };
+            };
+            "text introducing a topic that opens without a heading" = {
+              accepted = moduleWith { claudeHome.overlay.guide.machines = "# Machines"; };
+              refused = moduleWith { claudeHome.overlay.guide.machines = "- A machine."; };
+            };
+            "a replacement for a topic the base guide does not carry" = {
+              accepted = moduleWith { claudeHome.overlay.replacements.naming = "# Naming"; };
+              refused = moduleWith { claudeHome.overlay.replacements.machines = "# Machines"; };
+            };
+            "a replacement that opens without a heading" = {
+              accepted = moduleWith { claudeHome.overlay.replacements.naming = "# Naming"; };
+              refused = moduleWith { claudeHome.overlay.replacements.naming = "- A rule."; };
+            };
+            "a replacement for a topic the overlay also adds to" = {
+              accepted = moduleWith {
+                claudeHome.overlay.replacements.naming = "# Naming";
+                claudeHome.overlay.guide.prose = "- A rule.";
+              };
+              refused = moduleWith {
+                claudeHome.overlay.replacements.naming = "# Naming";
+                claudeHome.overlay.guide.naming = "- A rule.";
+              };
             };
             "a replacement's topic name that is no plain file name" = {
               accepted = moduleWith { claudeHome.overlay.replacements.comments = "# Comments"; };
@@ -210,57 +235,55 @@
               accepted = moduleWith { claudeHome.overlay.rules."rust/comments" = "- A rule."; };
               refused = moduleWith { claudeHome.overlay.rules."../rust/comments" = "- A rule."; };
             };
-            "a home.file text on an overlay rule file" = {
-              accepted = moduleWith {
-                claudeHome.overlay.rules."rust/comments" = "- A rule.";
-                home.file.".claude/overlay/notes.md".text = "- A rule.";
-              };
+            "a home.file entry in the overlay's guide directory, which nothing reads" = {
+              accepted = moduleWith { home.file.".claude/overlay/notes.md".text = "- A rule."; };
+              refused = moduleWith { home.file.".claude/overlay/guide/git.md".text = "- A rule."; };
+            };
+            "a home.file entry in the overlay's replacements directory, which nothing reads" = {
+              accepted = moduleWith { home.file.".claude/overlay/notes.md".text = "- A rule."; };
               refused = moduleWith {
-                claudeHome.overlay.rules."rust/comments" = "- A rule.";
-                home.file.${overlayRustRulePath}.text = "- A rule.";
+                home.file.".claude/overlay/replacements/comments.md".text = "# Comments";
               };
             };
-            "a home.file text on the overlay's Comments replacement" = {
-              accepted = moduleWith {
-                claudeHome.overlay.replacements.comments = "# Comments";
-                home.file.".claude/overlay/notes.md".text = "- A rule.";
-              };
+            "a home.file entry in the overlay's rules directory, which nothing reads" = {
+              accepted = moduleWith { home.file.".claude/overlay/notes.md".text = "- A rule."; };
               refused = moduleWith {
-                claudeHome.overlay.replacements.comments = "# Comments";
-                home.file.${overlayCommentsReplacementPath}.text = "- A rule.";
+                home.file.".claude/overlay/rules/rust/comments.md".text = "- A rule.";
               };
             };
-            "a home.file entry linking the overlay's guide directory" = {
+            "a home.file entry linking the overlay's guide directory, which nothing reads" = {
               accepted = moduleWith { home.file.".claude/overlay-guide".source = ./claude/base/guide; };
               refused = moduleWith { home.file.".claude/overlay/guide".source = ./claude/base/guide; };
             };
-            "a home.file entry linking the overlay's rules directory" = {
+            "a home.file entry linking a directory over the module's rules" = {
+              accepted = moduleWith { home.file.".claude/rules/own".source = ./claude/base/rules; };
+              refused = moduleWith { home.file.".claude/rules".source = ./claude/base/rules; };
+            };
+            "a home.file entry linking a directory over the overlay's settings" = {
+              accepted = moduleWith { home.file.".claude/overlay-settings".source = ./claude/base/rules; };
+              refused = moduleWith { home.file.".claude/overlay".source = ./claude/base/rules; };
+            };
+            "a home.file entry on a topic the module writes" = {
+              accepted = moduleWith { home.file.".claude/rules/own.md".text = "- A rule."; };
+              refused = moduleWith { home.file.".claude/rules/dotfiles/guide/git.md".text = "- A rule."; };
+            };
+            "overlay settings that are no set of settings" = {
               accepted = moduleWith {
-                claudeHome.overlay.rules."rust/comments" = "- A rule.";
-                home.file.".claude/overlay-rules".source = ./claude/base/rules;
+                claudeHome.mergeApproval.enable = false;
+                claudeHome.overlay.settings = { };
               };
               refused = moduleWith {
-                claudeHome.overlay.rules."rust/comments" = "- A rule.";
-                home.file.".claude/overlay/rules".source = ./claude/base/rules;
+                claudeHome.mergeApproval.enable = false;
+                claudeHome.overlay.settings = [ "a setting" ];
               };
             };
-            "a home.file entry linking the overlay's replacements directory" = {
-              accepted = moduleWith {
-                claudeHome.overlay.replacements.comments = "# Comments";
-                home.file.".claude/overlay-replacements".source = ./claude/base/guide;
-              };
-              refused = moduleWith {
-                claudeHome.overlay.replacements.comments = "# Comments";
-                home.file.".claude/overlay/replacements".source = ./claude/base/guide;
-              };
+            "a home.file text on the module's rules" = {
+              accepted = moduleWith { home.file.".claude/rules/own.md".text = "- A rule."; };
+              refused = moduleWith { home.file.".claude/rules/dotfiles".text = "- A rule."; };
             };
-            "a home.file text on the overlay's Git topic" = {
-              accepted = moduleWith { home.file.".claude/overlay/notes.md".text = "- A rule."; };
-              refused = moduleWith { home.file.${overlayGitGuidePath}.text = "- A rule."; };
-            };
-            "a home.file source on the overlay's Git topic" = {
-              accepted = moduleWith { home.file.".claude/overlay/notes.md".source = ./claude/base/guide/git.md; };
-              refused = moduleWith { home.file.${overlayGitGuidePath}.source = ./claude/base/guide/git.md; };
+            "a home.file source on the module's rules" = {
+              accepted = moduleWith { home.file.".claude/rules/own.md".source = ./claude/base/guide/git.md; };
+              refused = moduleWith { home.file.".claude/rules/dotfiles".source = ./claude/base/rules; };
             };
             "a machine's auto-mode entries carrying a second $defaults beside the personal settings'" = {
               accepted = moduleWith {
@@ -313,144 +336,119 @@
             touch $out
           '';
 
-          personalGuide = checkWithoutFaults {
-            faults = [
-              {
-                found = builtins.hasAttr overlayCommentsReplacementPath (homeFiles defaultConfiguration);
-                message = "claudeHome.personal.enable = false still writes ~/${overlayCommentsReplacementPath}.";
-              }
-              {
-                found = builtins.hasAttr overlayCleanupReachReplacementPath (homeFiles defaultConfiguration);
-                message = "claudeHome.personal.enable = false still writes ~/${overlayCleanupReachReplacementPath}.";
-              }
-              {
-                found = builtins.hasAttr overlayRustRulePath (homeFiles defaultConfiguration);
-                message = "claudeHome.personal.enable = false still writes ~/${overlayRustRulePath}.";
-              }
-            ];
-            check = pkgs.runCommand "dotfiles-personal-guide" { nativeBuildInputs = [ pkgs.jq ]; } ''
-              overlay=${overlayLayer personalConfiguration}
-              bash ${./claude/bin}/compose personal ${./claude/base} "$overlay"
-              bash ${./claude/bin}/compose gated ${./claude/base} ${overlayLayer personalGatedConfiguration}
-              instructions="$(cat personal/CLAUDE.md)"
+          personalGuide = pkgs.runCommand "dotfiles-personal-guide" { } ''
+            base=${./claude/base}
+            overlay=${./claude/personal}
+            personal=${rulesDirectory personalConfiguration}
+            gated=${rulesDirectory personalGatedConfiguration}
+            impersonal=${rulesDirectory defaultConfiguration}
 
-              comments_topic="$(cat personal/topics/comments.md)"
-              [ "$comments_topic" = "$(cat "$overlay/replacements/comments.md")" ]
-              [[ "$instructions" == *"$comments_topic"* ]]
-              grep --quiet --fixed-strings '**Source carries two kinds of comment and no other.**' personal/CLAUDE.md
-              grep --quiet --fixed-strings '**The why goes where the repository keeps its reasons, or else in the commit message.**' personal/CLAUDE.md
-              if grep --quiet --fixed-strings '**The admission list is closed.**' personal/CLAUDE.md; then
-                printf 'the personal composition still carries the base Comments topic\n' >&2
-                exit 1
-              fi
-              jq --exit-status '.topics[] | select(.name == "comments") | .layers == ["overlay"]' personal/manifest.json
+            [ "$(ls "$personal/guide")" = "$(ls "$base/guide")" ]
+            diff --recursive "$base/rules" "$personal/base"
+            diff --recursive "$overlay/rules" "$personal/overlay"
 
-              cleanup_reach_topic="$(cat personal/topics/cleanup-reach.md)"
-              [ "$cleanup_reach_topic" = "$(cat "$overlay/replacements/cleanup-reach.md")" ]
-              [[ "$instructions" == *"$cleanup_reach_topic"* ]]
-              jq --exit-status '.topics[] | select(.name == "cleanup-reach") | .layers == ["overlay"]' personal/manifest.json
-              cleanup_limit='nything wider is proposed, not performed'
-              if grep --quiet --recursive --fixed-strings "$cleanup_limit" personal; then
-                printf 'the personal composition still confines cleanup to what a change touches\n' >&2
-                exit 1
-              fi
+            cmp "$personal/guide/naming.md" "$base/guide/naming.md"
+            cmp "$personal/guide/comments.md" "$overlay/replacements/comments.md"
+            cmp "$personal/guide/cleanup-reach.md" "$overlay/replacements/cleanup-reach.md"
+            errors_topic="$(cat "$base/guide/errors.md")"$'\n\n'"$(cat "$overlay/guide/errors.md")"
+            [ "$(cat "$personal/guide/errors.md")" = "$errors_topic" ]
 
-              git_topic="$(cat ${./claude/base/guide/git.md})"$'\n\n'"$(cat "$overlay/guide/git.md")"
-              [ "$(cat personal/topics/git.md)" = "$git_topic" ]
-              [[ "$instructions" == *"$git_topic"* ]]
-              landing_rule='**Landing your work on the default branch of my repositories is upkeep'
-              private_rule='**A new repository of mine is private, and only I decide that one becomes public.**'
-              grep --quiet --fixed-strings "$private_rule" personal/topics/git.md
-              grep --quiet --fixed-strings "$private_rule" gated/topics/git.md
-              grep --quiet --fixed-strings "$landing_rule" personal/topics/git.md
-              if grep --quiet --fixed-strings '**Merging is gated on my go-ahead' personal/topics/git.md; then
-                printf 'the personal composition carries the merge gate it turns off\n' >&2
-                exit 1
-              fi
-              if grep --quiet --fixed-strings "$landing_rule" gated/topics/git.md; then
-                printf 'the gated composition carries the rule that landing on the default branch is upkeep\n' >&2
-                exit 1
-              fi
-              grep --quiet --fixed-strings '**Merging is gated on my go-ahead' gated/topics/git.md
+            cleanup_limit='nything wider is proposed, not performed'
+            if grep --quiet --dereference-recursive --fixed-strings "$cleanup_limit" "$personal"; then
+              printf 'the personal guide still confines cleanup to what a change touches\n' >&2
+              exit 1
+            fi
+            limited_topics="$(grep --dereference-recursive --files-with-matches --fixed-strings "$cleanup_limit" "$impersonal")"
+            [ "$limited_topics" = "$impersonal/guide/cleanup-reach.md" ]
 
-              errors_topic="$(cat ${./claude/base/guide/errors.md})"$'\n\n'"$(cat "$overlay/guide/errors.md")"
-              [ "$(cat personal/topics/errors.md)" = "$errors_topic" ]
-              [[ "$instructions" == *"$errors_topic"* ]]
-              errors_rule='says how to fix the problem, wherever the program can tell the fix.**'
-              grep --quiet --fixed-strings -- "$errors_rule" personal/topics/errors.md
+            base_git_topic="$(cat "$base/guide/git.md")"
+            personal_git_topic="$(cat "$personal/guide/git.md")"
+            [[ "$personal_git_topic" == "$base_git_topic"$'\n\n- **'* ]]
+            landing_rule='**Landing your work on the default branch of my repositories is upkeep'
+            merge_gate='**Merging is gated on my go-ahead'
+            private_rule="$(cat "$overlay/guide/git.md")"
+            grep --quiet --fixed-strings -- "$private_rule" "$personal/guide/git.md"
+            grep --quiet --fixed-strings -- "$private_rule" "$gated/guide/git.md"
+            grep --quiet --fixed-strings "$landing_rule" "$personal/guide/git.md"
+            grep --quiet --fixed-strings "$merge_gate" "$gated/guide/git.md"
+            if grep --quiet --fixed-strings "$merge_gate" "$personal/guide/git.md"; then
+              printf 'the personal guide carries the merge gate it turns off\n' >&2
+              exit 1
+            fi
+            if grep --quiet --fixed-strings "$landing_rule" "$gated/guide/git.md"; then
+              printf 'the gated guide carries the rule that landing on the default branch is upkeep\n' >&2
+              exit 1
+            fi
 
-              rust_rule=personal/rules/overlay/rust/comments.md
-              cmp "$rust_rule" "$overlay/rules/rust/comments.md"
+            for rust_rule in "$personal"/overlay/rust/*.md; do
               [ "$(head --lines=1 "$rust_rule")" = "---" ]
               grep --quiet --line-regexp --fixed-strings '  - "**/*.rs"' "$rust_rule"
-              grep --quiet --fixed-strings '#[expect(lint, reason = "…")]' "$rust_rule"
+            done
 
-              rust_types_rule=personal/rules/overlay/rust/types.md
-              cmp "$rust_types_rule" "$overlay/rules/rust/types.md"
-              [ "$(head --lines=1 "$rust_types_rule")" = "---" ]
-              grep --quiet --line-regexp --fixed-strings '  - "**/*.rs"' "$rust_types_rule"
-              grep --quiet --fixed-strings 'judged by the mistakes it stops from compiling' "$rust_types_rule"
-
-              bash ${./claude/bin}/compose impersonal ${./claude/base} ${overlayLayer defaultConfiguration}
-              limited_topics="$(grep --recursive --files-with-matches --fixed-strings "$cleanup_limit" impersonal/topics)"
-              [ "$limited_topics" = "impersonal/topics/cleanup-reach.md" ]
-              personal_bullets="$(cat "$overlay/guide/errors.md" "$overlay/guide/git.md" "$overlay/replacements/comments.md" "$overlay/replacements/cleanup-reach.md" "$rust_rule" "$rust_types_rule" | grep --extended-regexp '^- \*\*')"
-              grep --quiet --fixed-strings -- "$landing_rule" <<< "$personal_bullets"
-              grep --quiet --fixed-strings -- "$errors_rule" <<< "$personal_bullets"
-              while IFS= read -r bullet; do
-                if grep --quiet --recursive --fixed-strings -- "$bullet" impersonal; then
-                  printf 'claudeHome.personal.enable = false composes the personal overlay line %s into the guide\n' "$bullet" >&2
-                  exit 1
-                fi
-              done <<< "$personal_bullets"
-              touch $out
-            '';
-          };
-
-          mergeApproval = checkWithoutFaults {
-            faults = [
-              {
-                found = builtins.hasAttr overlayGitGuidePath (homeFiles mergeApprovalOffConfiguration);
-                message = "claudeHome.mergeApproval.enable = false still writes ~/${overlayGitGuidePath}.";
-              }
-            ];
-            check = pkgs.runCommand "dotfiles-merge-approval" { nativeBuildInputs = [ pkgs.jq ]; } ''
-              gated_overlay=${overlayLayer defaultConfiguration}
-              bash ${./claude/bin}/compose gated ${./claude/base} "$gated_overlay"
-              bash ${./claude/bin}/compose ungated ${./claude/base} ${overlayLayer mergeApprovalOffConfiguration}
-
-              gated_topic="$(cat ${./claude/base/guide/git.md})"$'\n\n'"$(cat "$gated_overlay/guide/git.md")"
-              [ "$(cat gated/topics/git.md)" = "$gated_topic" ]
-              grep --quiet --fixed-strings '**Merging is gated on my go-ahead, every time.**' gated/topics/git.md
-              jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' gated/settings.json
-
-              if grep --quiet --extended-regexp '^- \*\*[^*]*[Mm]erg' ungated/topics/git.md; then
-                printf 'the ungated composition still carries a bullet leading with merging\n' >&2
+            personal_bullets="$(cat "$overlay"/guide/*.md "$overlay"/replacements/*.md "$overlay"/rules/rust/*.md | grep --extended-regexp '^- \*\*')"
+            personal_bullets="$personal_bullets"$'\n'"$(grep --fixed-strings "$landing_rule" "$personal/guide/git.md")"
+            while IFS= read -r bullet; do
+              grep --quiet --dereference-recursive --fixed-strings -- "$bullet" "$personal"
+              if grep --quiet --dereference-recursive --fixed-strings -- "$bullet" "$impersonal"; then
+                printf 'claudeHome.personal.enable = false writes the personal overlay line %s into the guide\n' "$bullet" >&2
                 exit 1
               fi
-              jq --exit-status '[.permissions.ask[] | select(contains("gh pr merge"))] == []' ungated/settings.json
-              touch $out
-            '';
-          };
+            done <<< "$personal_bullets"
+            touch $out
+          '';
 
-          overlayReplacement = checkWithoutFaults {
-            faults = [
-              {
-                found =
-                  !(builtins.hasAttr overlayCommentsReplacementPath (homeFiles commentsReplacedConfiguration));
-                message = "claudeHome.overlay.replacements.comments does not write ~/${overlayCommentsReplacementPath}.";
-              }
-            ];
-            check = pkgs.runCommand "dotfiles-overlay-replacement" { nativeBuildInputs = [ pkgs.jq ]; } ''
-              overlay=${overlayLayer commentsReplacedConfiguration}
-              bash ${./claude/bin}/compose composed ${./claude/base} "$overlay"
+          mergeApproval = pkgs.runCommand "dotfiles-merge-approval" { nativeBuildInputs = [ pkgs.jq ]; } ''
+            base_git_topic=${./claude/base/guide/git.md}
+            gated=${rulesDirectory defaultConfiguration}
+            ungated=${rulesDirectory mergeApprovalOffConfiguration}
+            gated_home=${claudeHomeFiles defaultConfiguration}
+            ungated_home=${claudeHomeFiles mergeApprovalOffConfiguration}
+            bash "$gated_home/bin/compose-settings" gated "$gated_home/base" "$gated_home/overlay"
+            bash "$ungated_home/bin/compose-settings" ungated "$ungated_home/base" "$ungated_home/overlay"
 
-              [ "$(cat composed/topics/comments.md)" = "$(cat "$overlay/replacements/comments.md")" ]
-              jq --exit-status '.topics[] | select(.name == "comments") | .layers == ["overlay"]' composed/manifest.json
-              jq --exit-status '.topics[] | select(.name == "comments") | .replacements | map(.layer) == ["overlay"]' composed/manifest.json
-              touch $out
-            '';
-          };
+            [[ "$(cat "$gated/guide/git.md")" == "$(cat "$base_git_topic")"$'\n\n- **Merging is gated on my go-ahead, every time.**'* ]]
+            jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' gated/settings.json
+
+            cmp "$ungated/guide/git.md" "$base_git_topic"
+            if grep --quiet --extended-regexp '^- \*\*[^*]*[Mm]erg' "$ungated/guide/git.md"; then
+              printf 'the ungated guide still carries a bullet leading with merging\n' >&2
+              exit 1
+            fi
+            jq --exit-status '[.permissions.ask[] | select(contains("gh pr merge"))] == []' ungated/settings.json
+            touch $out
+          '';
+
+          overlayTopics = pkgs.runCommand "dotfiles-overlay-topics" { } ''
+            replaced=${rulesDirectory commentsReplacedConfiguration}
+            [ "$(cat "$replaced/guide/comments.md")" = $'# Comments\n\n- Write none.' ]
+            introduced=${rulesDirectory introducedTopicConfiguration}
+            [ "$(cat "$introduced/guide/machines.md")" = $'# Machines\n\n- One.' ]
+            touch $out
+          '';
+
+          joinedGuideReplacement =
+            pkgs.runCommand "dotfiles-joined-guide-replacement" { nativeBuildInputs = [ pkgs.jq ]; }
+              ''
+                export HOME=$TMPDIR/home
+                claude_home=$HOME/.claude
+                home_files=${claudeHomeFiles personalConfiguration}
+                bash ${./claude}/bin/compose "$claude_home" ${./claude}/base
+                [ -e "$claude_home/CLAUDE.md" ]
+                [ -e "$claude_home/rules/base" ]
+                mkdir "$claude_home/overlay"
+                for linked in base bin overlay/settings.json rules/dotfiles; do
+                  ln --symbolic "$home_files/$linked" "$claude_home/$linked"
+                done
+
+                run() { "$@"; }
+                ${personalConfiguration.config.home.activation.composeClaudeHome.data}
+
+                [ "$(cd "$claude_home" && find . -type f)" = ./settings.json ]
+                [ "$(ls "$claude_home/rules")" = dotfiles ]
+                cmp "$claude_home/rules/dotfiles/guide/naming.md" ${./claude/base/guide/naming.md}
+                jq --exit-status '.enabledPlugins | has("dotfiles@dotfiles") and has("splice@splice")' "$claude_home/settings.json"
+                touch $out
+              '';
 
           overlayRefusals = checkWithoutFaults {
             faults = [

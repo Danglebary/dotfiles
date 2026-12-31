@@ -15,25 +15,29 @@ let
 
   claudeSource = ./claude;
 
-  linkedPaths = [
-    "base"
-    "bin"
-  ];
   composePath = "bin/compose-home";
-
-  linkedFile = path: {
-    name = ".claude/${path}";
-    value.source = "${claudeSource}/${path}";
-  };
-  linkedFiles = map linkedFile linkedPaths;
-
-  requiredPaths = linkedPaths ++ [ composePath ];
+  removalPath = "bin/remove-joined-guide";
+  baseSettingsPath = "base/settings.json";
+  requiredPaths = [
+    baseSettingsPath
+    composePath
+    removalPath
+  ];
   requiredPathAssertion = path: {
     assertion = builtins.pathExists (claudeSource + "/${path}");
-    message = "claude/ carries no ${path}, which ~/.claude is composed from.";
+    message = "claude/ carries no ${path}, which ~/.claude is built from.";
   };
 
+  guide = import ./guide.nix {
+    inherit claudeSource lib pkgs;
+    inherit (config.claudeHome) overlay;
+  };
+  rulesPath = ".claude/rules/dotfiles";
+
   settingsFormat = pkgs.formats.json { };
+  baseSettingsLayer = pkgs.linkFarm "claude-base-settings" {
+    "settings.json" = "${claudeSource}/${baseSettingsPath}";
+  };
   overlaySettings = config.claudeHome.overlay.settings;
   overlaySettingsFile = settingsFormat.generate "claude-overlay-settings.json" overlaySettings;
   overlaySettingsPath = ".claude/overlay/settings.json";
@@ -56,47 +60,20 @@ let
       message = "claudeHome.overlay.${option} names the ${shape.noun} ${name}, which is not ${shape.description} (${shape.pattern}).";
     };
 
-  overlayFiles =
-    {
-      directory,
-      storeNamePrefix,
-      texts,
-    }:
-    lib.mapAttrs' (name: text: {
-      name = ".claude/overlay/${directory}/${name}.md";
-      value.source = pkgs.writeText "claude-overlay-${storeNamePrefix}-${builtins.replaceStrings [ "/" ] [ "-" ] name}.md" text;
-    }) texts;
   overlayGuide = config.claudeHome.overlay.guide;
-  overlayGuideFiles = overlayFiles {
-    directory = "guide";
-    storeNamePrefix = "guide";
-    texts = overlayGuide;
-  };
   overlayReplacements = config.claudeHome.overlay.replacements;
-  overlayReplacementFiles = overlayFiles {
-    directory = "replacements";
-    storeNamePrefix = "replacement";
-    texts = overlayReplacements;
-  };
   overlayRules = config.claudeHome.overlay.rules;
-  overlayRuleFiles = overlayFiles {
-    directory = "rules";
-    storeNamePrefix = "rule";
-    texts = overlayRules;
-  };
 
-  overlayPaths = [
+  ownedPaths = [
     overlaySettingsPath
-  ]
-  ++ builtins.attrNames overlayGuideFiles
-  ++ builtins.attrNames overlayReplacementFiles
-  ++ builtins.attrNames overlayRuleFiles;
+    rulesPath
+  ];
   overlayOwnershipRemedy = "Overlay text and settings go through claudeHome.overlay.guide, claudeHome.overlay.replacements, claudeHome.overlay.rules, and claudeHome.overlay.settings.";
   homeFileEntries = builtins.attrValues config.home.file;
   enabledHomeFileEntries = builtins.filter (entry: entry.enable) homeFileEntries;
   enclosingEntries =
     path: builtins.filter (entry: lib.hasPrefix "${entry.target}/" path) enabledHomeFileEntries;
-  overlayEnclosureAssertion =
+  enclosureAssertion =
     path:
     let
       targets = map (entry: entry.target) (enclosingEntries path);
@@ -105,10 +82,45 @@ let
       assertion = targets == [ ];
       message = "home.file links ~/${builtins.concatStringsSep ", ~/" targets} over ~/${path}, which the dotfiles module writes. ${overlayOwnershipRemedy}";
     };
-  overlayTextAssertion = path: {
+  textAssertion = path: {
     assertion = config.home.file.${path}.text == null;
     message = "home.file.\"${path}\".text is set, and the dotfiles module writes ~/${path} from its own source, which ignores that text. ${overlayOwnershipRemedy}";
   };
+
+  entriesIn =
+    directory:
+    builtins.filter (entry: lib.hasPrefix "${directory}/" "${entry.target}/") enabledHomeFileEntries;
+  rulesContentAssertion =
+    let
+      entriesAtOrBelow = entriesIn rulesPath;
+      entriesBelow = builtins.filter (entry: entry.target != rulesPath) entriesAtOrBelow;
+      targets = map (entry: entry.target) entriesBelow;
+    in
+    {
+      assertion = targets == [ ];
+      message = "home.file writes ~/${builtins.concatStringsSep ", ~/" targets}, and the dotfiles module writes everything in ~/${rulesPath}. ${overlayOwnershipRemedy} A rules file of the machine's own goes elsewhere under ~/.claude/rules/.";
+    };
+
+  overlaySettingsAssertion = {
+    assertion = builtins.isAttrs overlaySettings;
+    message = "claudeHome.overlay.settings is a ${builtins.typeOf overlaySettings}, and Claude Code's settings are a set. Write it as { name = value; }.";
+  };
+
+  unreadOverlayDirectories = [
+    ".claude/overlay/guide"
+    ".claude/overlay/replacements"
+    ".claude/overlay/rules"
+  ];
+  unreadOverlayAssertion =
+    directory:
+    let
+      unreadEntries = entriesIn directory;
+      targets = map (entry: entry.target) unreadEntries;
+    in
+    {
+      assertion = targets == [ ];
+      message = "home.file writes ~/${builtins.concatStringsSep ", ~/" targets}, and no overlay text is read from ~/${directory}. ${overlayOwnershipRemedy}";
+    };
 
   autoModeDefaultsMarker = "$defaults";
   autoModeListNames = [
@@ -221,14 +233,14 @@ in
     type = lib.types.attrsOf lib.types.lines;
     default = { };
     description = ''
-      Guide topics of the overlay layer, by topic name, each written to
-      ~/.claude/overlay/guide/<topic>.md for compose-home to compose after the
-      base layer. A topic name matches ${topicName.pattern}. Text extending a topic the
-      base layer introduces carries no top-level heading, and text introducing
-      a topic opens with one; a base topic is replaced whole through
+      Guide topics of the overlay layer, by topic name, each loaded into every
+      session from ~/.claude/rules/dotfiles/guide/<topic>.md. A topic name
+      matches ${topicName.pattern}. Text for a topic the base layer carries follows the
+      base's text in that file and opens without a top-level heading, and text
+      introducing a topic opens with one; a base topic is replaced whole through
       claudeHome.overlay.replacements. Definitions of one topic from several
-      modules join into one file, which the module owns: a home.file entry on
-      that file or on a directory above it is refused.
+      modules join into one text. The module owns ~/.claude/rules/dotfiles: a
+      home.file entry on it or on a directory above it is refused.
     '';
   };
 
@@ -237,14 +249,12 @@ in
     default = { };
     description = ''
       Base topics the overlay layer replaces whole, by topic name, each written
-      to ~/.claude/overlay/replacements/<topic>.md for compose-home to compose
-      in place of everything the base layer wrote for that topic. A topic name
-      matches ${topicName.pattern} and names a topic the base layer carries, and the text
-      opens with the topic's top-level heading. compose refuses a replacement
-      for a topic the base layer does not carry, and one for a topic
-      claudeHome.overlay.guide also extends. Definitions of one topic from
-      several modules join into one file, which the module owns: a home.file
-      entry on that file or on a directory above it is refused.
+      to ~/.claude/rules/dotfiles/guide/<topic>.md in place of the base layer's
+      text. A topic name matches ${topicName.pattern} and names a topic the base layer
+      carries, and the text opens with the topic's top-level heading. A
+      replacement for a topic the base layer does not carry is refused, and so
+      is one for a topic claudeHome.overlay.guide also adds to. Definitions of
+      one topic from several modules join into one text.
     '';
   };
 
@@ -252,14 +262,11 @@ in
     type = lib.types.attrsOf lib.types.lines;
     default = { };
     description = ''
-      Claude Code rule files of the overlay layer, by path beneath rules/
-      without the .md extension, each written to
-      ~/.claude/overlay/rules/<path>.md, which compose-home copies under
-      rules/overlay/. A path is one or more segments matching ${nameSegmentPattern},
-      joined by /. A rule scoped to some files opens with paths: frontmatter.
-      Definitions of one path from several modules join into one file, which
-      the module owns: a home.file entry on that file or on a directory above
-      it is refused.
+      Claude Code rule files of the overlay layer, by path without the .md
+      extension, each written to ~/.claude/rules/dotfiles/overlay/<path>.md. A
+      path is one or more segments matching ${nameSegmentPattern}, joined by /. A rule
+      scoped to some files opens with paths: frontmatter. Definitions of one
+      path from several modules join into one file.
     '';
   };
 
@@ -294,8 +301,14 @@ in
           option = "rules";
           shape = rulePath;
         }) (builtins.attrNames overlayRules)
-        ++ map overlayEnclosureAssertion overlayPaths
-        ++ map overlayTextAssertion overlayPaths
+        ++ guide.assertions
+        ++ map enclosureAssertion ownedPaths
+        ++ map textAssertion ownedPaths
+        ++ [
+          rulesContentAssertion
+          overlaySettingsAssertion
+        ]
+        ++ map unreadOverlayAssertion unreadOverlayDirectories
         ++ map autoModeDefaultsMarkerAssertion autoModeListNames;
 
       home.packages = [
@@ -306,15 +319,15 @@ in
         tools.bats
       ];
 
-      home.file = lib.mkMerge [
-        (lib.listToAttrs linkedFiles)
-        { ${overlaySettingsPath}.source = overlaySettingsFile; }
-        overlayGuideFiles
-        overlayReplacementFiles
-        overlayRuleFiles
-      ];
+      home.file = {
+        ".claude/base".source = baseSettingsLayer;
+        ".claude/bin".source = "${claudeSource}/bin";
+        ${overlaySettingsPath}.source = overlaySettingsFile;
+        ${rulesPath}.source = guide.rules;
+      };
 
       home.activation.composeClaudeHome = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+        run bash ${claudeSource}/${removalPath} "$HOME/.claude"
         run bash ${claudeSource}/${composePath}
       '';
     }

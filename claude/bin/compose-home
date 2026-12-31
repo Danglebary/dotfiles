@@ -7,4 +7,8 @@ layers=("$claude_home/base")
 if [ -d "$claude_home/overlay" ]; then
   layers+=("$claude_home/overlay")
 fi
-exec bash "$script_dir/compose" "$claude_home" "${layers[@]}"
+if [ -d "$claude_home/base/guide" ]; then
+  exec bash "$script_dir/compose" "$claude_home" "${layers[@]}"
+else
+  exec bash "$script_dir/compose-settings" "$claude_home" "${layers[@]}"
+fi
