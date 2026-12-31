@@ -377,12 +377,16 @@
             jq --exit-status '.enabledPlugins == {"dotfiles@dotfiles": true}' "$personal"
             jq --exit-status '.extraKnownMarketplaces | keys == ["dotfiles"]' "$personal"
             jq --exit-status '.extraKnownMarketplaces.dotfiles.source.repo == "Danglebary/dotfiles"' "$personal"
-            jq --exit-status 'keys == ["autoMode", "enabledPlugins", "extraKnownMarketplaces"]' "$personal"
+            jq --exit-status 'keys == ["autoMode", "enabledPlugins", "extraKnownMarketplaces", "permissions"]' "$personal"
             jq --exit-status '.autoMode.environment[0] == "$defaults"' "$personal"
             jq --exit-status '.autoMode.allow[0] == "$defaults"' "$personal"
             jq --exit-status '[.autoMode.environment[] | split(":")[0]] == ["$defaults", "Host", "Source control"]' "$personal"
             jq --exit-status '[.autoMode.allow[] | split(":")[0]] == ["$defaults", "Restricted Nested Claude", "Handoff Notes", "Own Repository Merges"]' "$personal"
             jq --exit-status '[.permissions.ask[]? | select(contains("gh pr merge"))] == []' "$personal"
+
+            on_demand_target="$(realpath ${claudeHomeFiles personalConfiguration}/on-demand)"
+            jq --exit-status --arg target "$on_demand_target" '.permissions.allow == ["Read(~/.claude/on-demand/**)", "Read(/\($target)/**)"]' "$personal"
+            jq --exit-status 'has("permissions") | not' ${overlaySettingsFile allTopicsLoadedConfiguration}
 
             jq --exit-status '.permissions.ask | index("Bash(gh pr merge:*)") != null' ${overlaySettingsFile personalGatedConfiguration}
 
