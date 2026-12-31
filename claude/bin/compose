@@ -16,7 +16,7 @@
 #   CLAUDE.md       every topic, alphabetically, each layer's part in layer order
 #   topics/<t>.md   each topic on its own
 #   rules/<layer>/  each layer's rules, copied as plain files
-#   settings.json   the layers' settings fragments merged (bin/merge-settings.jq)
+#   settings.json   the layers' settings fragments merged (bin/compose-settings)
 #   manifest.json   each topic, the layers whose text it holds, and each
 #                   replacement with the layers it dropped
 #
@@ -31,7 +31,6 @@
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-merge_path="$script_dir/merge-settings.jq"
 
 fail() {
   printf 'compose: %s\n' "$1" >&2
@@ -147,23 +146,6 @@ compose_guide() {
   printf '%s\n' "$manifest" > "$staging/manifest.json"
 }
 
-compose_settings() {
-  local staging=$1
-  shift
-  local settings='{}' layer fragment
-  for layer in "$@"; do
-    fragment="$layer/settings.json"
-    if [ ! -e "$fragment" ]; then
-      continue
-    fi
-    if ! jq --exit-status 'type == "object"' "$fragment" > /dev/null 2>&1; then
-      fail "$fragment is not a JSON object"
-    fi
-    settings=$(jq --from-file "$merge_path" --argjson overlay "$(cat "$fragment")" <<< "$settings")
-  done
-  printf '%s\n' "$settings" | jq . > "$staging/settings.json"
-}
-
 compose_rules() {
   local staging=$1
   shift
@@ -233,7 +215,7 @@ main() {
   trap 'rm -rf "$staging"' EXIT
   mkdir -p "$staging/topics" "$staging/rules"
   compose_guide "$staging" "$@"
-  compose_settings "$staging" "$@"
+  bash "$script_dir/compose-settings" "$staging" "$@"
   compose_rules "$staging" "$@"
   install_output "$staging" "$output_dir"
 }
