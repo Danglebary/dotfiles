@@ -39,7 +39,7 @@ An overlay changes the guide through the module's options:
 
 - `claudeHome.overlay.guide.<topic>` adds to a base topic, and carries no heading of its own. Where the base has no such topic, it introduces one and opens with a top-level heading.
 - `claudeHome.overlay.replacements.<topic>` replaces a base topic whole, and opens with a top-level heading.
-- `claudeHome.overlay.onDemand` names topics that sessions read when they need them. Each keeps all of its text and goes to `on-demand/<topic>.md`, which Claude Code doesn't load. A loaded topic names that path and says when to read it, as `personal/guide/on-demand.md` does.
+- `claudeHome.overlay.onDemand` names topics that sessions read when they need them. Each keeps all of its text and goes to `on-demand/<topic>.md`, which Claude Code doesn't load. A loaded topic names that path and says when to read it, as `personal/guide/on-demand.md` does. In its default, accept-edits, and `dontAsk` modes, Claude Code asks before it reads a file outside the project or refuses to, so the personal settings allow reading that folder. An allow rule covers a link only where another covers the folder it leads to, so they name both.
 - `claudeHome.overlay.rules.<path>` adds a rules file.
 
 The module refuses a heading where the text adds to a topic, a missing one where it introduces or replaces a topic, a replacement for a topic the base doesn't carry, a topic both replaced and added to, and an on-demand topic that the guide doesn't carry or no loaded topic points to. Nothing but a replacement removes what the base wrote. Each refusal stops the build, so a mistake never reaches a machine.

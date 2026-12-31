@@ -157,6 +157,11 @@ let
       message = "claudeHome.overlay.settings.autoMode.${name} carries \"${autoModeDefaultsMarker}\" ${toString markerCount} times, and it splices the classifier's built-in entries in once. A machine's own entries beside the personal settings, which carry it, leave it out.";
     };
 
+  onDemandReadRules = [
+    "Read(~/${onDemandPath}/**)"
+    "Read(/${guide.onDemand}/**)"
+  ];
+
   personalSettings = {
     extraKnownMarketplaces = {
       dotfiles = {
@@ -180,6 +185,7 @@ let
       "Restricted Nested Claude: Running claude -p as a probe or evaluation child is allowed when it runs in the session scratchpad under a timeout, with an explicit narrow --tools or --allowedTools list, a permission mode of default or dontAsk, and neither bypassPermissions nor --dangerously-skip-permissions."
       "Handoff Notes: Deleting a handoff.md note in ~ or at the root of a repository under ~/projects once the session has read it. The user has sessions write these notes as one-shot handoffs to the next session."
     ];
+    permissions = lib.mkIf hasOnDemandTopics { allow = onDemandReadRules; };
   };
 
   mergeApprovalSettings.permissions.ask = [ "Bash(gh pr merge:*)" ];
@@ -231,7 +237,8 @@ in
     description = ''
       Whether the overlay carries the personal settings: this repository's
       dotfiles plugin, installed from GitHub with autoUpdate on; the auto-mode
-      environment and allow entries describing a machine the user owns alone; a
+      environment and allow entries describing a machine the user owns alone;
+      permission rules letting every session read the on-demand topics; a
       Comments topic replacing the base layer's, which keeps every why out of the
       source and sends it where the repository keeps its reasons, or else to the
       commit message; a Cleanup reach topic replacing the base layer's, which
