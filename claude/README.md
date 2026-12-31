@@ -5,7 +5,7 @@ My global [Claude Code](https://claude.com/claude-code) configuration, which thi
 ## What's here
 
 - `base/` — the base layer: the guide, one file per topic, the TypeScript rules, and the settings
-- `personal/` — the personal overlay's guide text and rules, which `claudeHome.personal.enable` adds, along with the pointer to the topics it has read on demand
+- `personal/` — the personal overlay's guide text and rules, which `claudeHome.personal.enable` adds, with the topic that points to those a session reads only when it needs them
 - `bin/compose-home` — writes `~/.claude/settings.json` at every activation, session start, and session end
 - `bin/compose-settings` — merges the layers' settings into one file, through `bin/merge-settings.jq`
 - `bin/remove-joined-guide` — clears the guide an earlier version of this module joined into `~/.claude/CLAUDE.md`, which would otherwise load beside the rules files

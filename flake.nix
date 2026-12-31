@@ -132,6 +132,19 @@
             claudeHome.personal.enable = true;
             claudeHome.overlay.guide.observability = "- A rule of the machine's own.";
           });
+          pointerExtendedConfiguration = homeConfiguration {
+            imports = [
+              self.homeManagerModules.default
+              {
+                claudeHome.personal.enable = true;
+                claudeHome.overlay.guide.on-demand = "- A pointer of the machine's own.";
+              }
+            ];
+          };
+          allTopicsLoadedConfiguration = homeConfiguration (moduleWith {
+            claudeHome.personal.enable = true;
+            claudeHome.overlay.onDemand = nixpkgs.lib.mkForce [ ];
+          });
           shellConfiguration = homeConfiguration (moduleWith {
             shellHome.enable = true;
           });
@@ -262,8 +275,7 @@
             };
             "a home.file entry in the directory of the module's on-demand topics" = {
               accepted = moduleWith {
-                claudeHome.personal.enable = true;
-                home.file.".claude/own/notes.md".text = "- A note.";
+                home.file.".claude/on-demand/notes.md".text = "- A note.";
               };
               refused = moduleWith {
                 claudeHome.personal.enable = true;
@@ -495,6 +507,14 @@
             extended_topic="$(cat "$base/observability.md")"$'\n\n- A rule of the machine'"'"'s own.'
             [ "$(cat "$extended_home/on-demand/observability.md")" = "$extended_topic" ]
             [ ! -e "$extended_home/rules/dotfiles/guide/observability.md" ]
+
+            pointer_topic=${rulesDirectory pointerExtendedConfiguration}/guide/on-demand.md
+            extended_pointer="$(cat ${./claude/personal/guide/on-demand.md})"$'\n- A pointer of the machine'"'"'s own.'
+            [ "$(grep --invert-match '^$' "$pointer_topic")" = "$(grep --invert-match '^$' <<< "$extended_pointer")" ]
+
+            all_loaded_home=${claudeHomeFiles allTopicsLoadedConfiguration}
+            [ "$(ls "$all_loaded_home/rules/dotfiles/guide")" = "$(ls "$base")" ]
+            [ ! -e "$all_loaded_home/on-demand" ]
             touch $out
           '';
 

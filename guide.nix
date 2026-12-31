@@ -69,21 +69,21 @@ let
   loadedTopics = builtins.removeAttrs topics overlay.onDemand;
   onDemandTopics = builtins.removeAttrs topics (builtins.attrNames loadedTopics);
   loadedTexts = builtins.attrValues loadedTopics;
-  onDemandAssertions =
+  onDemandAssertion =
     topic:
     let
       pointer = "`~/${onDemandPath}/${topic}.md`";
     in
-    [
-      {
-        assertion = builtins.hasAttr topic topics;
-        message = "claudeHome.overlay.onDemand names ${topic}, a topic the guide does not carry. Name one of its topics: ${lib.concatStringsSep ", " (builtins.attrNames topics)}.";
-      }
+    if builtins.hasAttr topic topics then
       {
         assertion = builtins.any (lib.hasInfix pointer) loadedTexts;
         message = "claudeHome.overlay.onDemand takes ${topic} out of the topics every session loads, and none of those names ${pointer}, so no session would learn of it. Name that path, and when to read it, in a loaded topic through claudeHome.overlay.guide.";
       }
-    ];
+    else
+      {
+        assertion = false;
+        message = "claudeHome.overlay.onDemand names ${topic}, a topic the guide does not carry. Name one of its topics: ${lib.concatStringsSep ", " (builtins.attrNames topics)}.";
+      };
 
   topicFile = topic: text: {
     name = "${topic}.md";
@@ -119,7 +119,7 @@ in
     map baseTopicAssertion baseTopicNames
     ++ map overlayTopicAssertion (builtins.attrNames overlay.guide)
     ++ lib.concatMap replacementAssertions (builtins.attrNames overlay.replacements)
-    ++ lib.concatMap onDemandAssertions overlay.onDemand;
+    ++ map onDemandAssertion overlay.onDemand;
 
   rules = plainFolder "claude-rules" linkedRules;
 

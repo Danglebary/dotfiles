@@ -76,7 +76,7 @@ let
     rulesPath
   ]
   ++ lib.optional hasOnDemandTopics onDemandPath;
-  overlayOwnershipRemedy = "Overlay text and settings go through claudeHome.overlay.guide, claudeHome.overlay.replacements, claudeHome.overlay.rules, and claudeHome.overlay.settings.";
+  overlayOwnershipRemedy = "Overlay text and settings go through claudeHome.overlay.guide, claudeHome.overlay.onDemand, claudeHome.overlay.replacements, claudeHome.overlay.rules, and claudeHome.overlay.settings.";
   homeFileEntries = builtins.attrValues config.home.file;
   enabledHomeFileEntries = builtins.filter (entry: entry.enable) homeFileEntries;
   enclosingEntries =
@@ -189,7 +189,8 @@ let
 
   personalGuide.errors = builtins.readFile ./claude/personal/guide/errors.md;
   personalGuide.git = builtins.readFile ./claude/personal/guide/git.md;
-  personalGuide.on-demand = builtins.readFile ./claude/personal/guide/on-demand.md;
+  personalPointer = builtins.readFile ./claude/personal/guide/on-demand.md;
+  personalGuide.on-demand = lib.mkIf hasOnDemandTopics (lib.mkBefore personalPointer);
   personalOnDemand = [
     "external-apis"
     "observability"
@@ -274,12 +275,14 @@ in
     default = { };
     description = ''
       Base topics the overlay layer replaces whole, by topic name, each written
-      to ~/.claude/rules/dotfiles/guide/<topic>.md in place of the base layer's
-      text. A topic name matches ${topicName.pattern} and names a topic the base layer
-      carries, and the text opens with the topic's top-level heading. A
-      replacement for a topic the base layer does not carry is refused, and so
-      is one for a topic claudeHome.overlay.guide also adds to. Definitions of
-      one topic from several modules join into one text.
+      in place of the base layer's text to
+      ~/.claude/rules/dotfiles/guide/<topic>.md, or to the topic's on-demand file
+      where claudeHome.overlay.onDemand names it. A topic name matches
+      ${topicName.pattern} and names a topic the base layer carries, and the
+      text opens with the topic's top-level heading. A replacement for a topic
+      the base layer does not carry is refused, and so is one for a topic
+      claudeHome.overlay.guide also adds to. Definitions of one topic from
+      several modules join into one text.
     '';
   };
 
