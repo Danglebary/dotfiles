@@ -1,0 +1,1 @@
+- **A new repository of mine is private, and only I decide that one becomes public.** Create it with `gh repo create --private`, whatever it holds and whichever of my accounts or organizations it stands under. Making a repository public, or a plan that needs a public one, waits for my word on that repository, because what has been public can't be fully taken back.
