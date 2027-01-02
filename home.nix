@@ -198,6 +198,7 @@ let
   personalPointer = builtins.readFile ./claude/personal/guide/on-demand.md;
   personalGuide.on-demand = lib.mkIf hasOnDemandTopics (lib.mkBefore personalPointer);
   personalOnDemand = [
+    "evals"
     "external-apis"
     "observability"
   ];
@@ -244,10 +245,12 @@ in
       commit message; a Cleanup reach topic replacing the base layer's, which
       puts the upkeep of the user's own repositories in an agent's scope; a
       Rust rules file on the comments Rust admits; an Errors topic line on
-      which errors say how to fix the problem; a Git topic line keeping a
-      new repository private until the user makes it public; and a topic
-      pointing to the Observability and External APIs topics, which a session
-      reads when it needs them in place of loading them. It also turns
+      which errors say how to fix the problem; Git topic lines keeping a
+      new repository private until the user makes it public, and keeping
+      every private repository out of what the user's other repositories
+      hold; and a topic pointing to the Evals, External APIs, and
+      Observability topics, which a session reads when it needs them in
+      place of loading them. It also turns
       claudeHome.mergeApproval.enable off at default priority, so a personal
       machine merges without the go-ahead unless it turns the gate back on;
       while the gate is off, the overlay carries a Git topic line making a

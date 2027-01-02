@@ -417,7 +417,7 @@
             gated=${rulesDirectory personalGatedConfiguration}
             impersonal=${rulesDirectory defaultConfiguration}
 
-            loaded_base_topics="$(ls "$base/guide" | grep --invert-match --line-regexp --regexp=external-apis.md --regexp=observability.md)"
+            loaded_base_topics="$(ls "$base/guide" | grep --invert-match --line-regexp --regexp=evals.md --regexp=external-apis.md --regexp=observability.md)"
             expected_topics="$(printf '%s\n' "$loaded_base_topics" on-demand.md | sort)"
             [ "$(ls "$personal/guide" | sort)" = "$expected_topics" ]
             diff --recursive "$base/rules" "$personal/base"
@@ -501,7 +501,7 @@
             loaded=$personal_home/rules/dotfiles/guide
             impersonal_loaded=$impersonal_home/rules/dotfiles/guide
 
-            [ "$(ls "$personal_home/on-demand")" = $'external-apis.md\nobservability.md' ]
+            [ "$(ls "$personal_home/on-demand")" = $'evals.md\nexternal-apis.md\nobservability.md' ]
             for topic_file in "$personal_home"/on-demand/*.md; do
               file_name="$(basename "$topic_file")"
               cmp "$topic_file" "$base/$file_name"
