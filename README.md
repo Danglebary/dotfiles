@@ -63,6 +63,15 @@ A tool released from its own repository reaches the lock by pull request. `.gith
 
 Where the base layer installs the tool's plugin from a marketplace of the input's name, the same pull request moves that marketplace's `ref` to the release's tag, `v<version>`, and Claude Code, with the marketplace's `autoUpdate` on, fetches the plugin at that tag. `nix flake check` fails while a plugin's `ref` names any tag but its pinned binary's release, so the skills and hooks a plugin ships always describe the binary installed beside them.
 
+## Adding a tool
+
+A tool joins after its first release, in one pull request, because the daily look fails for a tool that has no release. The tool's repository is public by then, since nothing here gives that look, or a machine that builds this flake, a token for a private one.
+
+1. Add the tool as an input to `flake.nix`, and lock it at the commit its release tags.
+2. Add it to `plugin-tools.nix`, which installs its binary.
+3. Add it to the list of inputs in `.github/workflows/update-input.yml`, through which every later release arrives, and to the tools this file names.
+4. Where it has a Claude Code plugin, add the marketplace and the plugin to `claude/base/settings.json`, with the release's tag, such as `v0.1.0`, as the marketplace's `ref`, and to the check in `flake.nix` that lists both.
+
 ## Checks
 
 ```sh
