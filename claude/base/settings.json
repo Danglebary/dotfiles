@@ -103,6 +103,7 @@
     }
   },
   "enabledPlugins": {
+    "cc-plugin-plan@builtin": false,
     "excerpt@excerpt": true,
     "splice@splice": true
   }

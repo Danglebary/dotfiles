@@ -401,7 +401,7 @@
 
           baseSettings = pkgs.runCommand "dotfiles-base-settings" { nativeBuildInputs = [ pkgs.jq ]; } ''
             base=${./claude/base/settings.json}
-            jq --exit-status '.enabledPlugins | keys == ["excerpt@excerpt", "splice@splice"]' "$base"
+            jq --exit-status '.enabledPlugins == {"cc-plugin-plan@builtin": false, "excerpt@excerpt": true, "splice@splice": true}' "$base"
             jq --exit-status '.extraKnownMarketplaces | keys == ["excerpt", "splice"]' "$base"
             jq --exit-status '[.permissions.allow[] | select(test("^Bash\\((git|gh) ") | not)] == []' "$base"
             jq --exit-status '.env | keys == ["CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING", "CLAUDE_CODE_DISABLE_AUTO_MEMORY"]' "$base"
